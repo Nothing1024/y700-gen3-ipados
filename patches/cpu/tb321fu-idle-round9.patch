@@ -1,0 +1,225 @@
+--- a/package/Tb321fuStage3B.cpp
++++ b/package/Tb321fuStage3B.cpp
+@@ -35,6 +35,11 @@
+ #include "Tb321fuReturnCaps.h"
+ #endif
+ #include "Tb321fuPerformance.h"
++#if defined(TB321FU_IDLE_COUNTERS) && TB321FU_IDLE_COUNTERS!=0
++#include "Tb321fuIdleCounters.h"
++extern "C" volatile uint32_t native_ssc_counts[4];
++static tb_idle::Recorder idleRecorder{};
++#endif
+ #if defined(TB321FU_FRAME_TIME_TEST)
+ #include "Tb321fuFrameTime.h"
+ static tb_frame::Recorder frameTime{};
+@@ -502,6 +507,15 @@
+         uint64_t result=tb321fu_smc_wdt(0x86000007ULL, 0ULL, 0ULL);
+         if(captureSec){
+             petWatch.note(hardwareTicks(),elapsed,result,armcpu_core_timer);
++#if defined(TB321FU_IDLE_COUNTERS) && TB321FU_IDLE_COUNTERS!=0
++            if(elapsed>=420 && elapsed<=510 && (elapsed%30==0 || petWatch.late())){
++                const bool eligible=tb_idle::Recorder::permit(sample,captureSec,doReset,directDesktop,enableWorkers,
++                    max_mem,armcpu_smp_running,tb321fu_exc_diag,native_ufs_block_failures) &&
++                    !petWatch.late() && petWatch.peakMs()<5500 && petWatch.samples==elapsed/5;
++                idleRecorder.note(TB_IDLE_COUNTS,eligible,elapsed,petWatch.last,petWatch.previous,
++                    armcpu_core_sgi,native_ssc_counts,native_touch_hid_reports,native_legacy_retired_frames,native_ufs_block_reads);
++            }
++#endif
+ #if defined(TB321FU_VIDEO_RESOURCES) && TB321FU_VIDEO_RESOURCES==1
+             tb_video_resources::begin(sample,captureSec,elapsed,enableWorkers && !desktop &&
+                 doReset==1 && armcpu_smp_running==7 && !tb321fu_exc_diag && !petWatch.late() &&
+@@ -610,6 +624,12 @@
+             tb321fu_orient_state_report(petWatch.first);
+             if(directDesktop && enableWorkers && captureSec==600){
+                 reportPerformance(sample);
++#if defined(TB321FU_IDLE_COUNTERS) && TB321FU_IDLE_COUNTERS!=0
++                idleRecorder.report(TB_IDLE_COUNTS,
++                    tb_idle::Recorder::permit(sample,captureSec,doReset,directDesktop,enableWorkers,max_mem,
++                        armcpu_smp_running,tb321fu_exc_diag,native_ufs_block_failures) &&
++                    elapsed==600 && petWatch.samples==120 && !petWatch.late() && petWatch.peakMs()<5500,printf);
++#endif
+                 tb321fu_gpu_beats(petWatch.first);
+ #if defined(TB321FU_CA_JOB_TEST)
+                 printf("[TB321FU-CA-JOB] id=" TB_JOB_STRING(TB321FU_CA_JOB_TEST)
+--- a/package/Tb321fuHidInput.cpp
++++ b/package/Tb321fuHidInput.cpp
+@@ -8,6 +8,16 @@
+ #include <libkern/c++/OSIterator.h>
+ #include <pexpert/pexpert.h>
+ #include "Tb321fuProfile.h"
++#if defined(TB321FU_IDLE_COUNTERS) && TB321FU_IDLE_COUNTERS!=0
++#include "Tb321fuIdleCounters.h"
++#if !defined(TB321FU_DISPLAY_REFERENCE_USAGE) || TB321FU_DISPLAY_REFERENCE_USAGE!=1 || \
++    !defined(TB321FU_DISPLAY_CANDIDATE) || TB321FU_DISPLAY_CANDIDATE!=1 || \
++    !defined(TB321FU_ORIENTATION_TIME_TEST) || TB321FU_ORIENTATION_TIME_TEST!=1 || \
++    !defined(TB321FU_ORIENTATION_PASSIVE_TEST) || TB321FU_ORIENTATION_PASSIVE_TEST!=1
++#error Require the physical desktop and timed passive orientation checks
++#endif
++extern "C" {tb_idle::Counts TB_IDLE_COUNTS{};}
++#endif
+ #include <string.h>
+ #if defined(TB321FU_LPASS)
+ #include <IOKit/IOLib.h>
+--- a/package/Tb321fuMotionInput.inc
++++ b/package/Tb321fuMotionInput.inc
+@@ -101,7 +101,13 @@
+ #endif
+         uint32_t raw[3]={};
+         uint64_t ticks=0;
++#if defined(TB321FU_IDLE_COUNTERS) && TB321FU_IDLE_COUNTERS!=0
++        const bool obtained=nt01_sensor_snapshot(motion==2?2:1,&generation,raw,&ticks)!=0;
++        TB_IDLE_COUNTS.record(motion,obtained);
++        if(obtained) {
++#else
+         if(nt01_sensor_snapshot(motion==2?2:1,&generation,raw,&ticks)) {
++#endif
+             int32_t xyz[3]={};
+             uint8_t direction=0;
+             ++stats.samples;
+--- a/package/Tb321fuMotionObserver.inc
++++ b/package/Tb321fuMotionObserver.inc
+@@ -142,7 +142,13 @@
+         checkDirectionReady(root,ms);
+ #endif
+         DirectionSample s{};
++#if defined(TB321FU_IDLE_COUNTERS) && TB321FU_IDLE_COUNTERS!=0
++        const bool pending=motionEvents.pending(last,ms,s);
++        TB_IDLE_COUNTS.record(4,pending);
++        if(!pending)continue;
++#else
+         if(!motionEvents.pending(last,ms,s))continue;
++#endif
+         observeDirection(root,4,s);
+         s.finish();
+         if(motionEvents.save(last,s))last=s.sequence;
+--- /dev/null
++++ b/package/Tb321fuIdleCounters.h
+@@ -0,0 +1,128 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Observe only counters already in memory. Never issue an I/O request or set a timer.
++#pragma once
++#include <stdint.h>
++#if !defined(TB321FU_IDLE_COUNTERS) || TB321FU_IDLE_COUNTERS<1 || TB321FU_IDLE_COUNTERS>9999999
++#error Require an explicit trial number
++#endif
++#define TB_IDLE_STRING_(token) #token
++#define TB_IDLE_STRING(token) TB_IDLE_STRING_(token)
++#if defined(TB321FU_TOUCH_TIMING) || !defined(TB321FU_LPASS) || TB321FU_LPASS!=1 || defined(TB321FU_FENCE_STATUS) || \
++    defined(TB321FU_CORE_QUERY) || defined(TB321FU_CORE_ENTRY) || defined(TB321FU_CPU_START_TIMING) || \
++    defined(TB321FU_FRAME_TIME_TEST) || defined(TB321FU_QDESK_AB) || defined(TB321FU_TOUCH_RETRY) || \
++    defined(TB321FU_ORIENTATION_ATTACH) || defined(TB321FU_ORIENTATION_READY) || defined(TB321FU_MOTION_ORDER) || \
++    defined(TB321FU_ORIENTATION_PRIMARY_TEST) || defined(TB321FU_ORIENTATION_SEQUENCE_TEST) || \
++    defined(TB321FU_CPU_SENSOR_MAP) || defined(TB321FU_CAPTURE_WARM) || defined(TB321FU_VIDEO_RESOURCES) || \
++    defined(TB321FU_DESKTOP_USB) || defined(TB321FU_CA_JOB_TEST) || defined(TB321FU_GPU_WAKE_TEST) || \
++    defined(TB321FU_WCN_POWER) || defined(TB321FU_BT_POWER) || defined(TB321FU_BATTERY_SNAPSHOT)
++#error Require the ordinary physical desktop and a single observation
++#endif
++namespace tb_idle {
++constexpr unsigned trial=TB321FU_IDLE_COUNTERS;
++static_assert(__atomic_always_lock_free(sizeof(uint64_t),0) && __atomic_always_lock_free(sizeof(unsigned),0),
++              "No out-of-line atomic operations");
++struct alignas(128) Slot {uint64_t pair;};
++struct Counts {
++    unsigned enabled;
++    Slot slots[4];
++    // One writer per slot. The three independent HID work loops have one
++    // endpoint each. The timed observer runs on one setup thread.
++    void record(unsigned stream,bool obtained){
++        if(stream<1 || stream>4 || !__atomic_load_n(&enabled,__ATOMIC_ACQUIRE))return;
++        auto *where=&slots[stream-1].pair;
++        const uint64_t before=__atomic_load_n(where,__ATOMIC_RELAXED);
++        __atomic_store_n(where,before+1+(obtained?0ull:(1ull<<32)),__ATOMIC_RELAXED);
++    }
++    uint64_t read(unsigned i)const{return __atomic_load_n(&slots[i].pair,__ATOMIC_RELAXED);}
++    void enable(bool allow){__atomic_store_n(&enabled,unsigned(allow),__ATOMIC_RELEASE);}
++};
++struct Point {
++    uint64_t tick,reads,pair[4];
++    unsigned timer[8],ipi[8],ssc[2],touch,frames;
++};
++struct Delta {
++    unsigned ms,timer[8],ipi[8],poll[4],miss[4],ssc[2],touch,frames,reads;
++    bool calculate(const Point &a,const Point &b){
++        if(b.tick<=a.tick || b.tick-a.tick<30000ull*19200 || b.tick-a.tick>=33000ull*19200 ||
++           b.reads<a.reads || b.reads-a.reads>999999 || b.touch<a.touch || b.touch-a.touch>99999 ||
++           b.frames<a.frames || b.frames-a.frames>99999)return false;
++        ms=unsigned((b.tick-a.tick)/19200);
++        reads=unsigned(b.reads-a.reads);
++        touch=b.touch-a.touch;
++        frames=b.frames-a.frames;
++        bool any=false;
++        for(unsigned i=0;i<8;++i){
++            if(b.timer[i]<a.timer[i] || b.ipi[i]<a.ipi[i])return false;
++            timer[i]=b.timer[i]-a.timer[i];
++            ipi[i]=b.ipi[i]-a.ipi[i];
++            if(timer[i]>0xfffff || ipi[i]>0xfffff)return false;
++            any|=timer[i]!=0;
++        }
++        for(unsigned i=0;i<2;++i){
++            if(b.ssc[i]<=a.ssc[i] || b.ssc[i]-a.ssc[i]>9999)return false;
++            ssc[i]=b.ssc[i]-a.ssc[i];
++        }
++        for(unsigned i=0;i<4;++i){
++            unsigned before=unsigned(a.pair[i]),after=unsigned(b.pair[i]);
++            unsigned x=unsigned(a.pair[i]>>32),y=unsigned(b.pair[i]>>32);
++            if(after<=before || y<x || x>before || y>after)return false;
++            poll[i]=after-before;
++            miss[i]=y-x;
++            const unsigned nominal=i==3?100:20;
++            if(miss[i]>poll[i] || poll[i]>ms/nominal+2)return false;
++        }
++        return any;
++    }
++    template<class Sink> void emit(Sink output,unsigned at)const{
++        output("[TB321FU-IDLE] id=" TB_IDLE_STRING(TB321FU_IDLE_COUNTERS) " t=%u ms=%u tm=%x/%x/%x/%x/%x/%x/%x/%x ipi=%x/%x/%x/%x/%x/%x/%x/%x poll=%u/%u/%u/%u miss=%u/%u/%u/%u ssc=%u/%u touch=%u fb=%u read=%u\n",
++               at,ms,timer[0],timer[1],timer[2],timer[3],timer[4],timer[5],timer[6],timer[7],
++               ipi[0],ipi[1],ipi[2],ipi[3],ipi[4],ipi[5],ipi[6],ipi[7],poll[0],poll[1],poll[2],poll[3],
++               miss[0],miss[1],miss[2],miss[3],ssc[0],ssc[1],touch,frames,reads);
++    }
++};
++struct Recorder {
++    unsigned seen;
++    bool bad;
++    Point p[4];
++    Delta intervals[3];
++    static bool permit(unsigned sample,unsigned seconds,unsigned reset,bool direct,bool workers,
++                       uint64_t memory,unsigned running,unsigned diag,uint64_t failures){
++        return sample==trial && seconds==600 && reset==1 && direct && workers &&
++               memory==(12ull<<30) && running==7 && !diag && !failures;
++    }
++    void note(Counts &counts,bool eligible,unsigned t,uint64_t tick,const unsigned timer[8],
++              const volatile uint32_t *ipi,const volatile uint32_t *ssc,
++              unsigned touch,unsigned frames,uint64_t reads){
++        if(t<420 || t>510 || bad)return;
++        if(!eligible || !tick || !timer || !ipi || !ssc || t%5){
++            bad=true;counts.enable(false);return;
++        }
++        if(t%30)return;
++        if(seen>=4 || t!=420+30*seen){bad=true;counts.enable(false);return;}
++        if(t==510)counts.enable(false);
++        auto &out=p[seen];
++        out.tick=tick;
++        out.reads=reads;
++        out.touch=touch;
++        out.frames=frames;
++        for(unsigned i=0;i<8;++i){out.timer[i]=timer[i];out.ipi[i]=__atomic_load_n(&ipi[i],__ATOMIC_RELAXED);}
++        for(unsigned i=0;i<2;++i)out.ssc[i]=__atomic_load_n(&ssc[i+1],__ATOMIC_ACQUIRE);
++        for(unsigned i=0;i<4;++i)out.pair[i]=counts.read(i);
++        if(!seen)counts.enable(true);
++        ++seen;
++    }
++    template<class Sink> bool report(Counts &counts,bool eligible,Sink output){
++        counts.enable(false);
++        if(!eligible || bad || seen!=4)return false;
++        for(unsigned i=0;i<3;++i)if(!intervals[i].calculate(p[i],p[i+1]))return false;
++        for(unsigned i=0;i<3;++i)intervals[i].emit(output,420+30*i);
++        return true;
++    }
++};
++static_assert(sizeof(Counts)+sizeof(Recorder)<=2048,"Fixed snapshot storage");
++}  // namespace tb_idle
++// Link the observation to the exact same sample in both translation units.
++#define TB_IDLE_NAME_(sample) tb321fu_idle_counts_##sample
++#define TB_IDLE_NAME(sample) TB_IDLE_NAME_(sample)
++#define TB_IDLE_COUNTS TB_IDLE_NAME(TB321FU_IDLE_COUNTERS)
++extern "C" tb_idle::Counts TB_IDLE_COUNTS;

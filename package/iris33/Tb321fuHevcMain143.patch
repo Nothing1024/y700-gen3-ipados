@@ -1,0 +1,109 @@
+--- a/VtHost.cpp
++++ b/VtHost.cpp
+@@ -2545,41 +2545,32 @@
+     Plist *p = new Plist();
+     uint8_t *buffer = static_cast<uint8_t *>(IOMallocZero(2048));
+     if (p && buffer) {
+-        int supported = -1;
+-        if (h.type == cc("dsup")) {
+-            const int typeKeys[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+-            const int typeValues[2] = {p->string("Boolean"), p->string("ReadOnly")};
+-            const int names[1] = {p->string("UsingHardwareAcceleratedVideoDecoder")};
+-            const int values[1] = {p->dict(typeKeys, typeValues, 2)};
+-            supported = p->dict(names, values, 1);
+-        } else {
+-            auto prop = [&](const char *ptype, const char *rw) {
+-                const int tk[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
+-                const int tv[2] = {p->string(ptype), p->string(rw)};
+-                return p->dict(tk, tv, 2);
+-            };
+-            const int names[8] = {
+-                p->string("UsingHardwareAcceleratedVideoEncoder"),
+-                p->string("AverageBitRate"),
+-                p->string("ExpectedFrameRate"),
+-                p->string("MaxKeyFrameInterval"),
+-                p->string("MaxKeyFrameIntervalDuration"),
+-                p->string("ProfileLevel"),
+-                p->string("RealTime"),
+-                p->string("AllowFrameReordering"),
+-            };
+-            const int values[8] = {
+-                prop("Boolean", "ReadOnly"),
+-                prop("Number", "ReadWrite"),
+-                prop("Number", "ReadWrite"),
+-                prop("Number", "ReadWrite"),
+-                prop("Number", "ReadWrite"),
+-                prop("String", "ReadWrite"),
+-                prop("Boolean", "ReadWrite"),
+-                prop("Boolean", "ReadWrite"),
+-            };
+-            supported = p->dict(names, values, 8);
+-        }
++        static const struct { const char *name, *type; } props[] = {
++            {"UsingHardwareAcceleratedVideoDecoder", "Boolean"},
++            {"UsingHardwareAcceleratedVideoEncoder", "Boolean"},
++            {"AverageBitRate", "Number"},
++            {"ExpectedFrameRate", "Number"},
++            {"MaxKeyFrameInterval", "Number"},
++            {"MaxKeyFrameIntervalDuration", "Number"},
++            {"ProfileLevel", "String"},
++            {"RealTime", "Boolean"},
++            {"AllowFrameReordering", "Boolean"},
++        };
++        int names[8], values[8];
++        const bool decoder = h.type == cc("dsup");
++        const auto *list = props + (decoder ? 0 : 1);
++        const unsigned count = decoder ? 1 : 8;
++        // Preserve the existing order of nodes and replies for both lists.
++        if (!decoder) {
++            for (unsigned i = 0; i < count; ++i) names[i] = p->string(list[i].name);
++        }
++        for (unsigned i = 0; i < count; ++i) {
++            const int tk[2] = {p->string("PropertyType"), p->string("ReadWriteStatus")};
++            const int tv[2] = {p->string(list[i].type), p->string(i ? "ReadWrite" : "ReadOnly")};
++            if (decoder) names[i] = p->string(list[i].name);
++            values[i] = p->dict(tk, tv, 2);
++        }
++        const int supported = p->dict(names, values, count);
+         Writer w(buffer, 2048);
+         w.header(h.type, FlagReply, h.uuid, h.request);
+         w.s32(cc(",err"), 0);
+@@ -2632,17 +2623,33 @@
+             {"av01", "com.unixnu.videodecoder.iris.av1", "UniXNU Video Decoder - AV1 (iris)"},
+         };
+         int entries[4];
+-        int count = 0;
++        unsigned count = 0;
+         if (decoderDevice() != ~0u) {
+             for (int i = 0; i < 4; ++i) {
+                 if (i == 1 && !hevcOffered()) continue;
+                 if (i == 2 && !vp9Offered()) continue;
+                 if (i == 3 && !av1Offered()) continue;
+                 const int type = p->string(codecs[i][0]);
+-                const int keys[5] = {p->string("VTCodecType"), p->string("CMClassImplementationName"), p->string("IsPreferredInternalPlugin"),
+-                                     p->string("VTRating"), p->string("CMClassImplementationID")};
+-                const int values[5] = {p->array(&type, 1), p->string(codecs[i][2]), p->boolean(false), p->integer(400), p->string(codecs[i][1])};
+-                entries[count++] = p->dict(keys, values, 5);
++                static const char *const names[] = {"VTCodecType", "CMClassImplementationName",
++                    "IsPreferredInternalPlugin", "VTRating", "CMClassImplementationID"};
++                int keys[6];
++                for (unsigned k = 0; k < 5; ++k) keys[k] = p->string(names[k]);
++                int values[6] = {p->array(&type, 1), p->string(codecs[i][2]), p->boolean(false), p->integer(400), p->string(codecs[i][1])};
++                unsigned fields = 5;
++                // The fixed hvc1 Main clip has general_level_idc 93. No playback level was verified.
++                if (i == 1 && tb321fu_hevc_main_lab()) {
++                    const int profile = p->integer(1);
++                    const int name = p->string("1");
++                    const int supportKeys[] = {p->string("VTIsHardwareAccelerated"), p->string("VTMaxDecodeLevel")};
++                    const int supportValues[] = {p->boolean(true), p->integer(93)};
++                    const int support = p->dict(supportKeys, supportValues, 2);
++                    const int capKeys[] = {p->string("VTSupportedProfiles"), p->string("VTPerProfileSupport")};
++                    const int capValues[] = {p->array(&profile, 1), p->dict(&name, &support, 1)};
++                    keys[5] = p->string("VTDecoderCapabilities");
++                    values[5] = p->dict(capKeys, capValues, 2);
++                    fields = 6;
++                }
++                entries[count++] = p->dict(keys, values, fields);
+             }
+         }
+         const int list = p->array(entries, count);

@@ -1,0 +1,47 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1624,6 +1624,22 @@
+ 	p->p_lflag |= P_LEXIT;
+ 	p->p_xstat = rv;
+ 	p->p_lflag |= jetsam_flags;
++#if defined(TB321FU_POSTER_STATS) && TB321FU_POSTER_STATS == 1
++	/* One fixed client after commitment of its exit status. No reason payload. */
++	extern void tb321fu_poster_event(unsigned, unsigned, unsigned);
++	if (p->p_comm[0] == 'A' && !strcmp(p->p_comm, "AegirPoster")) {
++		const unsigned ns = exit_reason ? exit_reason->osr_namespace : 0u;
++		const unsigned bucket = !ns ? 0u : ns == OS_REASON_SIGNAL ? 1u :
++		    ns == OS_REASON_JETSAM ? 2u : ns == OS_REASON_WATCHDOG ? 3u :
++		    ns == OS_REASON_RUNNINGBOARD ? 4u : ns == OS_REASON_DYLD ? 5u :
++		    ns == OS_REASON_LIBSYSTEM ? 6u : 7u;
++		const unsigned code = (unsigned)WTERMSIG(rv) & 127u;
++		const unsigned status = code ? 0u : (unsigned)WEXITSTATUS(rv);
++		tb321fu_poster_event((unsigned)proc_getpid(p), 5u, code | (status << 7) |
++		    ((unsigned)(jetsam_flags != 0) << 15) | (bucket << 16));
++	}
++#endif
++#line 1627
+ 
+ #if defined(TB321FU_APP_TIMES) && TB321FU_APP_TIMES == 1
+ 	/* Observe a committed exit exactly once. No description or PID. */
+--- a/bsd/conf/Makefile.template
++++ b/bsd/conf/Makefile.template
+@@ -551,6 +551,19 @@
+ .tb321fu-exit-report: ALWAYS
+ 	$(_v)$(REPLACECONTENTS) $@ $(tb321fu_exit_report)
+ 
++# Only the selected BSD object is rebuilt when the poster counter changes.
++tb321fu_poster_report := 0
++ifeq ($(TB321FU_POSTER_STATS),1)
++ifneq ($(TB321FU_LPASS),1)
++$(error TB321FU poster statistics require the timed desktop)
++endif
++tb321fu_poster_report := 1
++kern_exit.o_CFLAGS_ADD += -DTB321FU_POSTER_STATS=1
++endif
++kern_exit.o: .tb321fu-poster-report
++.tb321fu-poster-report: ALWAYS
++	$(_v)$(REPLACECONTENTS) $@ $(tb321fu_poster_report)
++
+ # Rebuild if global compile flags change
+ $(COBJS): .CFLAGS
+ .CFLAGS: ALWAYS

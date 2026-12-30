@@ -1,0 +1,21 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7659,6 +7659,18 @@
+ 	native_gpu_addon_mount(p, scratch, 0x600, daemons_source, sizeof(daemons_source), daemons_point, sizeof(daemons_point),
+ 	    "/System/Library/LaunchDaemons/com.apple.backboardd.plist",
+ 	    "/System/Library/LaunchDaemons/org.blu-sharky.adrenoprobed.plist", &native_gpu_addon2_stage, &native_gpu_addon2_status);
++	/* The owner display cache is signed and selected by the timed board build.
++	 * Other builds have no selector and leave the stock xpc directory alone. */
++	extern int tb321fu_display_job(int, volatile int **, volatile int **) __attribute__((weak_import));
++	volatile int *display_stage = NULL, *display_status = NULL;
++	if (!native_gpu_addon_error && &tb321fu_display_job &&
++	    tb321fu_display_job(native_gpu_addon_files, &display_stage, &display_status)) {
++		static const char display_source[] = "/private/var/ngpu/tb321fu-display-21H461/xpc";
++		static const char display_point[] = "/System/Library/xpc";
++		native_gpu_addon_mount(p, scratch, 0x600, display_source, sizeof(display_source), display_point,
++		    sizeof(display_point), "/System/Library/xpc/extensions.plist",
++		    "/System/Library/xpc/launchd.plist", display_stage, display_status);
++	}
+ 	/* The default iPadOS 17 wallpaper's layered animation with PNG images in place of its HEIC ones (no hardware HEVC decoder here).
+ 	 * The overlay carries the animation's documents and the PNG images; the sealed assets directory stays visible below it. */
+ 	static const char wallpaper_source[] = "/private/var/ngpu/wallpaper",

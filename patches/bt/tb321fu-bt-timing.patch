@@ -1,0 +1,200 @@
+diff --git a/package/Tb321fuRadioRead.cpp b/package/Tb321fuRadioRead.cpp
+--- a/package/Tb321fuRadioRead.cpp
++++ b/package/Tb321fuRadioRead.cpp
+@@ -9,6 +9,9 @@
+ #include <pexpert/pexpert.h>
+ #include <kern/thread.h>
+ #include "Tb321fuWcnState.h"
++#if TB321FU_BT_TIMING
++#include "Tb321fuBtTiming.h"
++#endif
+ #include "Tb321fuWcnStart.h"
+ #if defined(TB321FU_BT_POWER) && TB321FU_BT_POWER>=3
+ #include "Tb321fuBtPins.h"
+diff --git a/package/Tb321fuBtDownloadPort.inc b/package/Tb321fuBtDownloadPort.inc
+--- a/package/Tb321fuBtDownloadPort.inc
++++ b/package/Tb321fuBtDownloadPort.inc
+@@ -13,6 +13,13 @@
+         __asm__ volatile("isb\n\tmrs %0,cntpct_el0":"=r"(ticks)::"memory");
+         return (unsigned)(ticks/19200);
+     }
++#if TB321FU_BT_TIMING
++    uint64_t timingTicks()const{
++        uint64_t ticks;
++        __asm__ volatile("isb\n\tmrs %0,cntpct_el0":"=r"(ticks)::"memory");
++        return ticks;
++    }
++#endif
+     void rest(){IOSleep(1);}
+     void put(unsigned reg,unsigned val){
+         pins.fifo.base[reg/4]=val;
+@@ -75,11 +82,19 @@
+     }
+ };
+ tb_bt_patch::Download btTransfer{};
++#if TB321FU_BT_TIMING
++static_assert(tb_bt_patch::frames==tb_bt_time::frameCount && tb_bt_patch::wire==272086,"timing shape");
++tb_bt_time::Meter btTiming{};
++#endif
+ tb_bt_version::Local btPatched{};
+ static int loadPatch(BtMux &pins){
+     if(!btLocal.ready || !btLocal.tx.closed || btLocal.tx.discard || btLocal.tx.abort ||
+        btSequence!=4 || btFlows!=2 || pins.fifo.param!=0x20302864u)return 146;
++#if TB321FU_BT_TIMING
++    tb_bt_time::Adapter<BtPatchPort> port(btTiming,pins,btTransfer);
++#else
+     BtPatchPort port(pins,btTransfer);
++#endif
+     int result=btTransfer.run(port,btLocal.rx.id,tb321fu_hamilton_patch,tb_bt_patch::size);
+     if(result)return result;
+     if(!btTransfer.acknowledged || !btTransfer.closed || btTransfer.engine.discard ||
+@@ -105,4 +120,7 @@
+     printf("[TB321FU-BT-AFTER] rc=%d ok=%u closed=%u sent=%u got=%u prod=%x rom=%x patch=%x soc=%x extra=%x\n",
+            btPatched.tx.result,btPatched.ready,btPatched.tx.closed,btPatched.tx.sent,btPatched.tx.got,
+            v.product,v.rom,v.patch,v.soc,v.bytes[8]);
++#if TB321FU_BT_TIMING
++    btTiming.report(d,printf);
++#endif
+ }
+diff --git a/package/Tb321fuBtTiming.h b/package/Tb321fuBtTiming.h
+new file mode 100644
+--- /dev/null
++++ b/package/Tb321fuBtTiming.h
+@@ -0,0 +1,137 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Optional, synchronous aggregate for one local controller visit. No packet logging.
++#pragma once
++#include <stdint.h>
++#if TB321FU_BT_TIMING!=1 || TB321FU_BT_CAPS!=1 || TB321FU_BT_POWER!=11 || \
++    TB321FU_WCN_POWER!=3 || TB321FU_BT_LE!=1 || TB321FU_BT_POST!=1 || \
++    defined(TB321FU_BT) || defined(TB321FU_LPASS) || TB321FU_BT_INFO || \
++    TB321FU_BT_FAST || TB321FU_BT_LIMITS || TB321FU_BT_IBS || TB321FU_BT_H4 || \
++    TB321FU_BT_PASSIVE || TB321FU_BT_PROVIDER || TB321FU_BT_ROUTE
++#error Timing requires the isolated post-patch local capability build
++#endif
++
++namespace tb_bt_time {
++constexpr unsigned ticksPerMs=19200, frameCount=1093, wordCount=68841;
++enum Phase:unsigned {gate,refill,stalled,tail,ack,phaseCount};
++struct Bin {
++    unsigned n=0,sum=0,peak=0;
++    bool add(uint64_t dt){
++        if(n==286180 || dt>~0u-sum)return false;
++        ++n;
++        sum+=unsigned(dt);
++        if(dt>peak)peak=unsigned(dt);
++        return true;
++    }
++};
++struct Hist {
++    // 0.5, 1, 1.5, 2, 4, 8 ms. Endpoints belong to the higher bin.
++    unsigned h[7]{};
++    void add(uint64_t dt){
++        const unsigned i=dt<9600?0:dt<19200?1:dt<28800?2:dt<38400?3:dt<76800?4:dt<153600?5:6;
++        ++h[i];
++    }
++};
++struct Meter {
++    uint64_t start=0,last=0;
++    Bin wait[phaseCount]{},full{},pair{},book{};
++    Hist sleeps{},groups{};
++    unsigned marks=0;
++    bool bad=false;
++
++    // Reuse every existing now() read, including send entry and return.
++    void mark(uint64_t t){
++        if(!marks)start=t;
++        if(t<last)bad=true;
++        last=t;
++        ++marks;
++    }
++    void sample(Phase phase,unsigned words,uint64_t first,uint64_t a,uint64_t b,uint64_t c){
++        if(!marks || phase>=phaseCount || words>24 || a<last || b<a || c<b ||
++           (words && (first<start || first>last)) || !pair.add(b-a) || !wait[phase].add(c-b)){
++            bad=true;
++            return;
++        }
++        sleeps.add(c-b);
++        if(words==24){
++            if(!full.add(a-first))bad=true;
++            groups.add(a-first);
++        }
++    }
++    void measured(uint64_t c,uint64_t d){
++        if(d<c || !book.add(d-c))bad=true;
++        last=d;
++    }
++    template<class Download> bool valid(const Download &d,unsigned &wall,unsigned &outside)const{
++        if(bad || !marks || last<start || last-start>~0u || d.result ||
++           !d.acknowledged || !d.closed || d.engine.abort || d.engine.discard ||
++           d.completed!=frameCount || d.written!=wordCount || d.sent!=272086 ||
++           d.cycles<4371 || d.cycles>160*frameCount || d.elapsed>=48000 ||
++           d.start!=unsigned(start/ticksPerMs) || d.elapsed!=unsigned(last/ticksPerMs)-d.start)
++            return false;
++        unsigned n=0;
++        uint64_t excluded=uint64_t(pair.sum)+book.sum;
++        for(unsigned i=0;i<phaseCount;++i){n+=wait[i].n;excluded+=wait[i].sum;}
++        wall=unsigned(last-start);
++        if(excluded>wall)return false;
++        outside=wall-unsigned(excluded);
++        return n==pair.n && n==book.n && wait[gate].n==d.waited && d.waited<=100*frameCount &&
++            wait[refill].n+wait[tail].n+wait[stalled].n==d.cycles-d.completed &&
++            wait[refill].n>=2185 && wait[refill].n<=wordCount-frameCount &&
++            wait[tail].n>=frameCount && d.deferred<=500 && wait[ack].n+d.deferred<2000 &&
++            marks>=2+frameCount+d.cycles+d.written+d.waited && full.n<=2185 && full.sum<=outside;
++    }
++    // Called only from the existing deferred report, after normal teardown.
++    template<class Download,class Print> void report(const Download &d,Print print)const{
++        unsigned wall=0,outside=0;
++        const auto ok=valid(d,wall,outside);
++        print("[TB321FU-BT-TIME] v=1 ok=%u hz=19200000 span=%u outside=%u marks=%u waits=%u reads=%u pair=%u/%u book=%u/%u\n",
++              unsigned(ok),wall,outside,marks,pair.n,4*pair.n,pair.sum,pair.peak,book.sum,book.peak);
++        print("[TB321FU-BT-WAITS] gate=%u/%u/%u refill=%u/%u/%u stalled=%u/%u/%u tail=%u/%u/%u ack=%u/%u/%u\n",
++              wait[gate].n,wait[gate].sum,wait[gate].peak,wait[refill].n,wait[refill].sum,wait[refill].peak,
++              wait[stalled].n,wait[stalled].sum,wait[stalled].peak,wait[tail].n,wait[tail].sum,wait[tail].peak,
++              wait[ack].n,wait[ack].sum,wait[ack].peak);
++        const auto &w=sleeps.h;
++        const auto &g=groups.h;
++        print("[TB321FU-BT-BATCH] n=%u ticks=%u peak=%u sleeps=%u/%u/%u/%u/%u/%u/%u groups=%u/%u/%u/%u/%u/%u/%u\n",
++              full.n,full.sum,full.peak,w[0],w[1],w[2],w[3],w[4],w[5],w[6],g[0],g[1],g[2],g[3],g[4],g[5],g[6]);
++    }
++};
++static_assert(sizeof(Meter)<=192,"bounded one-shot timing");
++template<class Port> struct Adapter:Port {
++    Meter &meter;
++    unsigned previous=0;
++    uint64_t first=0;
++    template<class... Args> Adapter(Meter &m,Args&&... args):
++        Port{static_cast<Args&&>(args)...},meter(m){}
++    unsigned now()const{
++        const uint64_t ticks=this->timingTicks();
++        meter.mark(ticks);
++        return unsigned(ticks/ticksPerMs);
++    }
++    template<class Frame> bool emit(const Frame &f,unsigned index){
++        if(!Port::emit(f,index))return false;
++        if(index==0)previous=0;
++        if(index==previous)first=meter.last;
++        return true;
++    }
++    void rest(){
++        // Four extra reads per original rest(). No wait or polling added.
++        const uint64_t a=this->timingTicks();
++        const uint64_t b=this->timingTicks();
++        Port::rest();
++        const uint64_t c=this->timingTicks();
++        unsigned delta=0;
++        Phase phase;
++        if(!this->pending)phase=this->transfer.completed==frameCount?ack:gate;
++        else {
++            if(this->pushed==0)previous=0;
++            delta=this->pushed-previous;
++            phase=this->pushed==(this->length+3)/4?tail:delta?refill:stalled;
++            previous=this->pushed;
++        }
++        meter.sample(phase,delta,first,a,b,c);
++        const uint64_t d=this->timingTicks();
++        meter.measured(c,d);
++    }
++};
++}

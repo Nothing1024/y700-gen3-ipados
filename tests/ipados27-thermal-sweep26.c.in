@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Additional all-boundary, sequentially consistent producer simulation.
+// Opening a publication makes the sequence odd and the alert visible. Closing
+// it increments the sample number. A read inside an open interval is invalid.
+static unsigned opens[2], closes[2], step, seen_alarm, seen_critical, emitted;
+static void boundary(void) {
+    for (unsigned i=0; i<2; ++i) {
+        if (opens[i] == step) {
+            assert(!(tb321fu_thermal_sequence & 1u));
+            ++tb321fu_thermal_sequence;
+            tb321fu_thermal_over_crit = i == 0 ? 1 : 2;
+            tb321fu_thermal_crit_active = 1;
+        }
+        if (closes[i] == step) {
+            assert(tb321fu_thermal_sequence & 1u);
+            ++tb321fu_thermal_samples;
+            set_peaks();
+            ++tb321fu_thermal_sequence;
+        }
+    }
+    ++step;
+}
+static uint32_t probe_load(const volatile uint32_t *p, int order) {
+    boundary();
+    uint32_t v = __atomic_load_n(p,order);
+    if (p == &tb321fu_thermal_over_crit) seen_alarm |= v;
+    if (p == &tb321fu_thermal_crit_active) seen_critical |= v;
+    return v;
+}
+static int32_t peak_load(const volatile int32_t *p, int order) {
+    boundary();
+    return __atomic_load_n(p, order);
+}
+#define __atomic_load_n(ptr, order) _Generic((ptr), volatile int32_t *:peak_load, default:probe_load)(ptr, order)
+// BOARD
+#undef __atomic_load_n
+int main(void) {
+    const uint32_t v3[64] = {0};
+    unsigned valid_cases=0, dropped_cases=0, retried=0, max_steps=0, latest_alerts=0;
+    when=stable;
+    assert(names[when]);
+    for (unsigned mode=0; mode<3; ++mode) {
+        load_history.governor_enabled = mode != 0;
+        load_history.peaks_enabled = mode == 2;
+        const unsigned sentinel = load_history.peaks_enabled ? 40 : 24;
+        for (opens[0]=0; opens[0]<=sentinel; ++opens[0])
+        for (closes[0]=opens[0]; closes[0]<=sentinel; ++closes[0])
+        for (opens[1]=closes[0]; opens[1]<=sentinel; ++opens[1])
+        for (closes[1]=opens[1]; closes[1]<=sentinel; ++closes[1]) {
+            reads=0; load_count=0; stored=0; step=0; seen_alarm=0; seen_critical=0;
+            tb321fu_thermal_sequence=162; tb321fu_thermal_stage=2; tb321fu_thermal_samples=81;
+            set_peaks();
+            tb321fu_thermal_over_crit=0; tb321fu_thermal_crit_active=0; tb321fu_cpu_speed_limit_pct=100u;
+            publish_daily(v3,0);
+            assert(step<sentinel && reads && reads<=2 && stored==4 && load_count==1);
+            check_peaks((v4_seen[34] & 3u) != 0);
+            if (step>max_steps) max_steps=step;
+            if (reads==2) ++retried;
+            assert(!memcmp(aux4+48,aux5+48,20));
+            assert(aux5[50]==seen_alarm && aux5[51]==seen_critical);
+            if (seen_critical) ++latest_alerts;
+            assert((v4_seen[34]&~3u)==0x7fcu);
+            for (unsigned i=3; i<12; ++i) assert(v4_seen[34+i]==reads*1000u+i);
+            if (v4_seen[34]&3u) {
+                const uint32_t n=aux5[49];
+                assert(n>=81 && n<=83 && (v4_seen[34]&3u)==3u);
+                assert(v4_seen[35]==79000u+(n-81u)*2000u);
+                assert(v4_seen[36]==61000u+(n-81u)*1000u);
+                ++valid_cases;
+            } else {
+                assert(!v4_seen[35] && !v4_seen[36] && reads==2);
+                ++dropped_cases;
+            }
+            ++emitted;
+        }
+    }
+    assert(max_steps && retried && valid_cases && dropped_cases && latest_alerts);
+    printf("%u %u %u %u %u %u\n",emitted,valid_cases,dropped_cases,retried,max_steps,latest_alerts);
+}

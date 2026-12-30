@@ -1,0 +1,27 @@
+# Build caches, outputs, and local overrides
+.cache/
+build/
+out/
+out_images/
+local.toml
+__pycache__/
+*.pyc
+.DS_Store
+
+# Generated proprietary firmware headers (extract from your own device via proprietary-files.txt)
+package/gpu_gen/FirmwareBytes.inc
+package/gpu_gen/Nt01ZapImage.h
+
+# Disk images, IPSWs, and binary blobs (keep public VerifiedRoot iPadOS 27.0.1 24A446 policy headers)
+*.img
+*.dbr
+*.ipsw
+*.mbn
+*.fw
+*.elf
+*.tlv
+*.bin
+!scripts/policies/ipados-27.0.1-24A446/OS/manifest.header.bin
+!scripts/policies/ipados-27.0.1-24A446/OS/trusted-key.bin
+!scripts/policies/ipados-27.0.1-24A446/SystemOS/manifest.header.bin
+!scripts/policies/ipados-27.0.1-24A446/SystemOS/trusted-key.bin

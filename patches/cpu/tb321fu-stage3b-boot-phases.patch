@@ -1,0 +1,61 @@
+--- a/package/Tb321fuStage3B.cpp
++++ b/package/Tb321fuStage3B.cpp
+@@ -159,6 +159,38 @@
+ }
+ 
+ #include "Tb321fuDataReady.inc"
++#if defined(TB321FU_BOOT_PHASES) && TB321FU_BOOT_PHASES==1
++// Software counters only, after the existing watchdog observation.
++// The previous BOOT sample precedes scheduled workers in the same iteration.
++extern volatile uint64_t native_ufs_read_ticks,native_ufs_verify_ticks,native_ufs_verified_blocks;
++namespace {
++struct BootPhases {
++    struct Point { unsigned ms,read,verify,blocks,smp,stage; } p[6];
++    unsigned n;
++    void note(unsigned t,const tb_timing::Watch &w) {
++        if(t>30 || n>=6 || t!=5*(n+1) || w.samples!=n+1 || w.invalid)return;
++        const auto read=__atomic_load_n(&native_ufs_read_ticks,__ATOMIC_RELAXED)/tb_timing::ticksMs;
++        const auto verify=__atomic_load_n(&native_ufs_verify_ticks,__ATOMIC_RELAXED)/tb_timing::ticksMs;
++        const auto blocks=__atomic_load_n(&native_ufs_verified_blocks,__ATOMIC_RELAXED);
++        const unsigned smp=__atomic_load_n(&armcpu_smp_running,__ATOMIC_RELAXED);
++        const unsigned stage=unsigned(__atomic_load_n(&native_owner_data_stage,__ATOMIC_RELAXED));
++        if((w.realMs()|read|verify|blocks)>0xffffffffULL || smp>7 || stage>255)return;
++        p[n++]={unsigned(w.realMs()),unsigned(read),unsigned(verify),unsigned(blocks),smp,stage};
++    }
++    void report(unsigned id) const {
++        if(n!=6 || !id)return;
++        for(unsigned i=0;i<6;i+=3) {
++            const auto *q=&p[i];
++            printf("[TB321FU-PHASES] id=%u t=%u step=5 ms/rd/vr/vb/smp/data=%u/%u/%u/%u/%u/%u,%u/%u/%u/%u/%u/%u,%u/%u/%u/%u/%u/%u\n",
++                   id,(i+1)*5,q[0].ms,q[0].read,q[0].verify,q[0].blocks,q[0].smp,q[0].stage,
++                   q[1].ms,q[1].read,q[1].verify,q[1].blocks,q[1].smp,q[1].stage,
++                   q[2].ms,q[2].read,q[2].verify,q[2].blocks,q[2].smp,q[2].stage);
++        }
++    }
++};
++static BootPhases bootPhases{};
++}
++#endif
+ static void reportCpu(){
+     unsigned started=0,timers=0,ipi=0,refused=0,pending=0;
+     for(unsigned cpu=0;cpu<8;cpu++){
+@@ -502,6 +534,9 @@
+         uint64_t result=tb321fu_smc_wdt(0x86000007ULL, 0ULL, 0ULL);
+         if(captureSec){
+             petWatch.note(hardwareTicks(),elapsed,result,armcpu_core_timer);
++#if defined(TB321FU_BOOT_PHASES) && TB321FU_BOOT_PHASES==1
++            if(captureSec==120 && doReset==1 && elapsed<=30)bootPhases.note(elapsed,petWatch);
++#endif
+ #if defined(TB321FU_VIDEO_RESOURCES) && TB321FU_VIDEO_RESOURCES==1
+             tb_video_resources::begin(sample,captureSec,elapsed,enableWorkers && !desktop &&
+                 doReset==1 && armcpu_smp_running==7 && !tb321fu_exc_diag && !petWatch.late() &&
+@@ -604,6 +639,9 @@
+             reportData();
+             logStorage(sample,elapsed,false);
+             timedHistory.report();
++#if defined(TB321FU_BOOT_PHASES) && TB321FU_BOOT_PHASES==1
++            if(captureSec==120 && doReset==1)bootPhases.report(sample);
++#endif
+             tb321fu_bl_report();
+             tb321fu_display_report();
+             tb321fu_display_stats();

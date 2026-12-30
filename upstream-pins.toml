@@ -1,0 +1,210 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Exact upstream git repositories and commit SHAs for TB321FU iPadOS 27.0.1 (24A446, Experimental Stage WIP).
+# Verify local checkouts:  python3 scripts/sync-tb321fu-deps.py --check
+# Clone & checkout all:    python3 scripts/sync-tb321fu-deps.py --sync
+
+schema_version = 1
+target_os = "ipados-27.0.1-24A446"
+
+[[repo]]
+name = "UniXNU"
+path = "refs/UniXNU"
+git = "https://github.com/UniXNU/UniXNU.git"
+commit = "6a8a3639b16b2bae452034e3701b03d8d9a4b111"
+role = "Core XNU 12377 iPadOS 27.0.1 (24A446) build/prelink/userdata/payload framework"
+
+[[repo.submodules]]
+path = "drivers/ArmCpu"
+git = "https://github.com/UniXNU/ArmCpu.git"
+commit = "13a27d44b1693cfe9073af6ab6264f8a307eccf7"
+
+[[repo.submodules]]
+path = "drivers/ArmDTPlatform"
+git = "https://github.com/UniXNU/ArmDTPlatform.git"
+commit = "8491e9868afb0571385a875a9c1a4cb3f0dadd18"
+
+[[repo.submodules]]
+path = "drivers/DarwinBoot"
+git = "https://github.com/UniXNU/DarwinBoot.git"
+commit = "28bf7aead2e1aa5db8433c58db5d3c9bad8bc71d"
+
+[[repo.submodules]]
+path = "drivers/GopFramebuffer"
+git = "https://github.com/UniXNU/GopFramebuffer.git"
+commit = "53f49cd506aa8e07adcfda22a620a2c70671e5b6"
+
+[[repo.submodules]]
+path = "drivers/AppleKeyStoreState"
+git = "https://github.com/UniXNU/AppleKeyStoreState.git"
+commit = "f08daaacce161c5eb462c5fc29fc3aded248e1a9"
+
+[[repo.submodules]]
+path = "drivers/QcomGeniSpi"
+git = "https://github.com/UniXNU/QcomGeniSpi.git"
+commit = "d73c35bae52f2404477c352239920ca5df8fba01"
+
+[[repo.submodules]]
+path = "drivers/RamBlock"
+git = "https://github.com/UniXNU/RamBlock.git"
+commit = "847e7207056bd9d2b93543b43cc272fdf6ebf57d"
+
+[[repo.submodules]]
+path = "drivers/VirtioMmioBlock"
+git = "https://github.com/UniXNU/VirtioMmioBlock.git"
+commit = "4e1013eb8c45077b57f8d38d61b389fe899ea1c3"
+
+[[repo.submodules]]
+path = "drivers/NativeIOA2Audio"
+git = "https://github.com/breezeczz/NativeIOA2Audio.git"
+commit = "b96ef3d69b65cd8a63dbb682481dc4711539c235"
+
+[[repo.submodules]]
+path = "drivers/Adreno740"
+git = "https://github.com/UniXNU/Adreno740.git"
+commit = "0bd6c5e4528833401bd635224862c3f111587866"
+
+[[repo.submodules]]
+path = "kits/AdrenoFirmware"
+git = "https://github.com/UniXNU/AdrenoFirmware.git"
+commit = "20ad3d7aca14bd46aecab6335c780f5413fa054b"
+
+[[repo.submodules]]
+path = "kits/AdrenoPM4"
+git = "https://github.com/UniXNU/AdrenoPM4.git"
+commit = "282606b528b2595bc4274ea7490b62b323f35a5f"
+
+[[repo.submodules]]
+path = "kits/AirNir"
+git = "https://github.com/UniXNU/AirNir.git"
+commit = "69ae6f36124e8fa941351dfc6667f7293d95d797"
+
+[[repo.submodules]]
+path = "kits/ArmSmmu4K"
+git = "https://github.com/UniXNU/ArmSmmu4K.git"
+commit = "caa70b01196ddc4c19f464076478aece48e1e389"
+
+[[repo.submodules]]
+path = "kits/VerifiedRoot"
+git = "https://github.com/UniXNU/VerifiedRoot.git"
+commit = "974f043d0c71ba2e60331483a41c6c6d35274ee3"
+
+[[repo.submodules]]
+path = "kits/XnuPrelink"
+git = "https://github.com/UniXNU/XnuPrelink.git"
+commit = "0ac4483f0ae82dda136c6fb831e43ddeb7924c30"
+
+[[repo]]
+name = "Adreno740-kernel"
+path = "refs/Adreno740-kernel"
+git = "https://github.com/UniXNU/Adreno740.git"
+commit = "fabdf173f4de125f4e5d09c961539658694e95f6"
+role = "Pinned kernel-side Adreno740 C++ core sources consumed by build-tb321fu-adreno750.py"
+
+[[repo]]
+name = "AdrenoMetal-kernel"
+path = "refs/AdrenoMetal-kernel"
+git = "https://github.com/UniXNU/AdrenoMetal.git"
+commit = "bfb49d4e7230e03898a51dea0d51c2ba79e69645"
+role = "Pinned kernel-side AdrenoMetal headers consumed by build-tb321fu-adreno750.py"
+
+[[repo]]
+name = "ArmSmmu4K-kernel"
+path = "refs/ArmSmmu4K-kernel"
+git = "https://github.com/UniXNU/ArmSmmu4K.git"
+commit = "83969cd874503e65997ff7639f7dcf3d0a92cd17"
+role = "Pinned ArmSmmu4KLive implementation shared by libAdreno740.a and Iris33 IrisMmu.c"
+
+[[repo]]
+name = "UniXNU-sm8650-common"
+path = "refs/UniXNU-sm8650-common"
+git = "https://github.com/loolooc/UniXNU-sm8650-common.git"
+commit = "0ecf7ae0e65eae5f1771edf2c94d93b09b3cf0ef"
+role = "SM8650 common DTS, kernel config fragment, and base SoC patches"
+
+[[repo]]
+name = "UniXNU-qvanise"
+path = "refs/UniXNU-qvanise"
+git = "https://github.com/VeloXNU/UniXNU-qvanise.git"
+commit = "c872724ab251870d8cd5a2a6e4a2b5e029c3fb7b"
+role = "SM8650 Adreno 750 GMU/HWSCHED/RPMh reference sources"
+
+[[repo]]
+name = "UniXNU-sheng"
+path = "refs/UniXNU-sheng"
+git = "https://github.com/UniXNU/UniXNU-sheng.git"
+commit = "639d6a008625ea9c47c5f1f59cc43bbc1641c5fb"
+role = "Shared QMP/GLINK/SMEM/GPR, GeniI2c, WifiNet/WifiProbe, and QcomIris VPU 3.3 driver base"
+
+[[repo]]
+name = "UniXNU-caihong"
+path = "refs/UniXNU-caihong"
+git = "https://github.com/breezeczz/UniXNU-caihong.git"
+commit = "d6e55af82d1837190fa1b8ce22e22ba328f6c66d"
+role = "PadAudioReach and Iris33 / Wi-Fi / Bluetooth TTY patches"
+
+[[repo]]
+name = "NativeMetal"
+path = "refs/NativeMetal"
+git = "https://github.com/UniXNU/NativeMetal.git"
+commit = "60018118a0ca668852f2dfb896ca17b0f2a80468"
+role = "NativeMetal V2 for ios27 4 KiB (NativeAdrenoMetal.bundle, AIR -> NIR -> IR3, PAC trampolines)"
+
+[[repo]]
+name = "ShengUfs"
+path = "refs/ShengUfs"
+git = "https://github.com/UniXNU/ShengUfs.git"
+commit = "8f7ea0f20edef952a62233275c2e1ac659f281e2"
+role = "UFS 4.0 host controller driver (patched with dynamic dual/tri-boot ipados partition hard-lock)"
+
+[[repo]]
+name = "Ath12kWifi"
+path = "refs/Ath12kWifi"
+git = "https://github.com/UniXNU/Ath12kWifi.git"
+commit = "61c3fac122ccfdc54c4adc70eae93c545918928c"
+role = "WCN7850 Wi-Fi 7 kernel driver and 4 KiB-signed ios unixnu-wpa_supplicant"
+
+[[repo]]
+name = "QcaBluetooth"
+path = "refs/QcaBluetooth"
+git = "https://github.com/UniXNU/QcaBluetooth.git"
+commit = "a47409377c4f150fa8a92e5c6199a1c9bb376e2b"
+role = "WCN7850 Bluetooth UART.SK H4 kernel transport and ios27 userland"
+
+[[repo]]
+name = "mu-silicium"
+path = "mu-silicium"
+git = "https://github.com/UniXNU/uefi-sheng.git"
+commit = "e0dcc1144a02979a356271fa620bddb945475460"
+role = "Project Silicium UEFI tree (overlaid with firmware/mu-silicium/ tb321fuPkg)"
+
+[[repo.submodules]]
+path = "Mu_Basecore"
+git = "https://github.com/microsoft/mu_basecore.git"
+commit = "cfb93724a06ff86ff5ba971413368a7809ee42a5"
+
+[[repo.submodules]]
+path = "Common/Mu"
+git = "https://github.com/microsoft/mu_plus.git"
+commit = "b8d46c71610318e36a661819e1e3c0b8bdda413a"
+
+[[repo.submodules]]
+path = "Common/Mu_OEM_Sample"
+git = "https://github.com/microsoft/mu_oem_sample.git"
+commit = "b70b4b7bb02c43bf9db2172dfb3ed0457e2361d6"
+
+[[repo]]
+name = "QcomIris"
+path = "refs/QcomIris"
+git = "https://github.com/UniXNU/QcomIris.git"
+commit = "b42b99fd94b09675157f9d868ad26aba7895b7e1"
+optional_in_check = true
+role = "Optional standalone QcomIris repository (used for host vt-stub simulation tests)"
+
+[[repo]]
+name = "mesa-compiler"
+path = ".cache/nm-mesa-85fda3b36405"
+git = "https://gitlab.freedesktop.org/mesa/mesa.git"
+mirror = "https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa"
+commit = "85fda3b36405bcaea8bffc64aa4f2651dc90770d"
+optional_in_check = true
+role = "Mesa NIR + Freedreno IR3 static compiler archives (auto-bootstrapped during NativeMetal V2 build)"

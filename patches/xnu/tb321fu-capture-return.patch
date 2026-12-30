@@ -1,0 +1,63 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -347,18 +347,54 @@
+ 	__asm__ volatile ("dsb sy\nisb" ::: "memory");
+ }
+ 
+-void
+-tb321fu_warm_reset(void)
+-{
+-	__atomic_store_n(&tb321fu_ramoops_frozen, 1U, __ATOMIC_SEQ_CST);
+-	__asm__ volatile ("msr daifset, #0xf" ::: "memory");
+-	uint32_t total = __atomic_load_n(&tb321fu_ramoops_pos, __ATOMIC_ACQUIRE);
++static void
++tb321fu_stamp_return(uint32_t total)
++{
+ 	tb321fu_stamp_zone(tb321fu_ramoops_con_hdr, tb321fu_ramoops_con_buf, total);
+ 	tb321fu_stamp_zone(tb321fu_ramoops_pmsg_hdr, tb321fu_ramoops_pmsg_buf, total);
+ 	tb321fu_stamp_brief(total, tb321fu_ramoops_pmsg_buf);
+ 	tb321fu_stamp_brief(total, tb321fu_ramoops_con_buf);
++}
++
++/* Only the normal timer may request an architectural SYSTEM_WARM_RESET.
++ * The unselected, watchdog and fault paths retain their original call. */
++static void
++tb321fu_finish_return(uint32_t sample, uint32_t seconds)
++{
++	__atomic_store_n(&tb321fu_ramoops_frozen, 1U, __ATOMIC_SEQ_CST);
++	__asm__ volatile ("msr daifset, #0xf" ::: "memory");
++	uint32_t total = __atomic_load_n(&tb321fu_ramoops_pos, __ATOMIC_ACQUIRE);
++	tb321fu_stamp_return(total);
++	if (sample && seconds >= 60 && seconds <= 600 &&
++	    tb321fu_brief[0] == 0x4d423354u && tb321fu_brief[1] == 0x32494e49u &&
++	    tb321fu_brief[2] == sample && tb321fu_brief[3] == seconds && tb321fu_brief[4] == 12288 &&
++	    tb321fu_ramoops_con_buf && tb321fu_ramoops_pmsg_buf &&
++	    !__atomic_load_n(&tb321fu_fault_claimed, __ATOMIC_ACQUIRE)) {
++		(void)tb321fu_smc3(0xc4000012ULL, 0ULL, 0ULL);
++	}
++	if (sample) {
++		/* A successful call does not return. Do not let a fallback pass. */
++		static const char note[] = "[TB321FU-RETURN-FALLBACK] regular reset selected\n";
++		for (unsigned i = 0; i < sizeof(note) - 1; ++i) {
++			tb321fu_log_ram[total++ % TB321FU_LOG_CAP] = (uint8_t)note[i];
++		}
++		tb321fu_stamp_return(total);
++	}
+ 	(void)tb321fu_smc3(0x84000009ULL, 0ULL, 0ULL);
+ 	for (;;) { __asm__ volatile ("wfi"); }
++}
++
++void
++tb321fu_warm_reset(void)
++{
++	tb321fu_finish_return(0, 0);
++}
++
++void tb321fu_capture_warm(uint32_t sample, uint32_t seconds);
++void
++tb321fu_capture_warm(uint32_t sample, uint32_t seconds)
++{
++	tb321fu_finish_return(sample, seconds);
+ }
+ 
+ static void

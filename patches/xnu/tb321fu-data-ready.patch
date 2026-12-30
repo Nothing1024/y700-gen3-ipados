@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7992,6 +7992,12 @@
+ #if defined(XNU_NATIVE_RAM_BLOCK) && XNU_NATIVE_RAM_BLOCK
+ 	/* The typed provider supplies logical seed identity for both dense and
+ 	 * sparse media. A sparse disk has no contiguous logical-byte address. */
++	/* Wait only for publication, before the unique typed provider attaches
++	 * its existing store. Never retry the store open, mount or lookup. */
++	extern int tb321fu_wait_data_volume(const char *) __attribute__((weak_import));
++	if (!&tb321fu_wait_data_volume) { error = ENXIO; goto done; }
++	int publication = tb321fu_wait_data_volume(XNU_OWNER_DATA_VOLUME_UUID);
++	if (publication) { error = ENOENT; goto done; }
+ 	if (!native_ram_block_volume_seed(XNU_OWNER_DATA_VOLUME_UUID, &device, device_path,
+ 	    sizeof(device_path), &base, &size, native_owner_data_seed_sha256)) { error = ENOENT; goto done; }
+ 	/* The typed provider's disk may be far larger than 2 GiB (a persistent Data disk keeps only its seed's nonzero pages). */
+@@ -8195,7 +8201,9 @@
+ 	boot_progress_stage("Data mount enter");
+ 	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+ 	boot_progress_stage("Data mount returned");
+-	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
++	extern unsigned tb321fu_data_wait_status(void) __attribute__((weak_import));
++	if (data_error) panic("offline scratch Data mount failed: %d stage=%d wait=%x", data_error,
++	    native_owner_data_stage, &tb321fu_data_wait_status ? tb321fu_data_wait_status() : 0u);
+ 	extern int sheng_boot_watchdog_policy(void *, uint64_t) __attribute__((weak_import));
+ 	if (&sheng_boot_watchdog_policy) {
+ 		boot_progress_stage("temporary watchdog launch policy enter");

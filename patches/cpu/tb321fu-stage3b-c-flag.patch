@@ -1,0 +1,45 @@
+--- a/package/Tb321fuStage3B.cpp
++++ b/package/Tb321fuStage3B.cpp
+@@ -54,6 +54,9 @@
+ extern "C" {
+ extern unsigned int tb321fu_exc_diag;
+ extern uint32_t tb321fu_timebase_source[8];
++#if defined(TB321FU_CPU_C_FLAG)
++extern uint32_t tb321fu_cpu_c_entered[8][32];
++#endif
+ extern volatile int sheng_watchdog_policy_status;
+ void tb321fu_bl_start(void);
+ void tb321fu_display_sample(unsigned);
+@@ -293,8 +296,20 @@
+     }
+     printf("[TB321FU-TIMEBASE] id=%u t=%u seen=%x cpu=%x/%x/%x/%x/%x/%x/%x/%x\n",
+            id,t,valid,words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
++#if defined(TB321FU_CPU_C_FLAG)
++    unsigned progress=0;
++#endif
+     unsigned seen=0,changed=0;
+     for(unsigned c=0;c<8;++c){
++#if defined(TB321FU_CPU_C_FLAG)
++#if TB321FU_CPU_C_FLAG != 1 || defined(TB321FU_CORE_ENTRY) || defined(TB321FU_CORE_QUERY) || \
++    defined(TB321FU_CPU_START_TIMING) || defined(TB321FU_CAPTURE_WARM) || \
++    defined(TB321FU_NOTIFY_TIMING) || defined(TB321FU_NOTIFY_SNAPSHOT) || defined(TB321FU_CPU_ROOT_CLEAN)
++#error C progress bits require an isolated ordinary boot without a firmware survey
++#endif
++        const uint32_t entered=__atomic_load_n(&tb321fu_cpu_c_entered[c][0],__ATOMIC_ACQUIRE);
++        if(entered==1U)progress|=1U<<c;
++#endif
+         const unsigned original=tb321fu_timebase_source[c];
+         seen|=(original>>31)<<c;
+         words[c]=original&0x203ffU;
+@@ -302,6 +317,11 @@
+     }
+     printf("[TB321FU-EVENT-INIT] id=%u t=%u seen=%x changed=%x cpu=%x/%x/%x/%x/%x/%x/%x/%x\n",
+            id,t,seen,changed,words[0],words[1],words[2],words[3],words[4],words[5],words[6],words[7]);
++#if defined(TB321FU_CPU_C_FLAG)
++    if(id && (t==35 || t==120))
++        printf("[TB321FU-CPU-C-FLAG] id=%u t=%u active=%u entered=%x\n",
++               id,t,unsigned((seen&1U) && (progress&1U)),progress&0xfeU);
++#endif
+ }
+ 
+ // Slow boots have been seen with and without USB. Keep enough early

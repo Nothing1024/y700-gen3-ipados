@@ -1,0 +1,161 @@
+TB321FU iPadOS 27 (24A446): fix union/bindfs directory fd & USEDVP vnode ref balance.
+- In getattrlistbulk() (native-union-getattrlistbulk), serialize union lower-directory
+  fd replacement under vn_offset_lock(fp->fp_glob) + FV_LOCK(fvdata), re-verify
+  fp_get_data(fp) == dvp before operating or switching so concurrent callers on a shared
+  directory fd never double-release bindm_rootvp (0x84801 -> usecount -1 panic), and pair
+  VNOP_OPEN(uvp) / VNOP_CLOSE(dvp) matching getdirentriesattr().
+- In getdirentries_common(), preserve O_EVTONLY kusecount across union layer replacement.
+- In lookup_traverse_union() and bindfs_vget(), hold an iocount on ni_dvp / start_dvp
+  when passing USEDVP to namei() / vnode_lookupat(), honoring cache_lookup_path().
+
+diff --git a/bsd/vfs/vfs_attrlist.c b/bsd/vfs/vfs_attrlist.c
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -4319,6 +4319,7 @@
+ 
+ 	*retval = 0;
+ 
++get_from_fd:
+ 	error = fp_getfvp(p, uap->dirfd, &fp, &dvp);
+ 	if (error) {
+ 		return error;
+@@ -4419,7 +4420,17 @@
+ 		panic("Directory expected to have fg_vn_data");
+ 	}
+ 
++	vn_offset_lock(fp->fp_glob);
+ 	FV_LOCK(fvdata);
++	if (!(uap->options & FSOPT_LIST_SNAPSHOT) &&
++	    ((vnode_t)fp_get_data(fp)) != dvp) {
++		FV_UNLOCK(fvdata);
++		vn_offset_unlock(fp->fp_glob);
++		vnode_put(dvp);
++		dvp = NULLVP;
++		file_drop(uap->dirfd);
++		goto get_from_fd;
++	}
+ 
+ #if CONFIG_UNION_MOUNTS
+ unionread:
+@@ -4524,6 +4535,7 @@
+ 	 */
+ 	if (!error && !count && eofflag &&
+ 	    !(uap->options & FSOPT_LIST_SNAPSHOT) &&
++	    ((vnode_t)fp_get_data(fp)) == dvp &&
+ 	    (dvp->v_mount->mnt_flag & MNT_UNION)) {
+ 		vnode_t uvp;
+ 		int union_error = lookup_traverse_union(dvp, &uvp, ctx);
+@@ -4535,15 +4547,25 @@
+ 			if (!union_error) {
+ 				union_error = mac_vnode_check_readdir(ctx, uvp);
+ 			}
++			if (!union_error) {
++				union_error = mac_vnode_check_open(ctx, uvp, fp->fp_glob->fg_flag);
++			}
+ #endif
+ 			if (!union_error) {
+ 				union_error = vnode_authorize(uvp, NULL, action, ctx);
+ 			}
+ 			if (!union_error) {
+ 				union_error = vnode_ref_ext(uvp, fp->fp_glob->fg_flag & O_EVTONLY, 0);
++				if (!union_error) {
++					union_error = VNOP_OPEN(uvp, fp->fp_glob->fg_flag, ctx);
++					if (union_error) {
++						vnode_rele_internal(uvp, fp->fp_glob->fg_flag & O_EVTONLY, 0, 0);
++					}
++				}
+ 			}
+ 			if (!union_error) {
+ 				fp_set_data(fp, uvp);
++				VNOP_CLOSE(dvp, fp->fp_glob->fg_flag, ctx);
+ 				fp->fp_glob->fg_offset = 0;
+ 				vnode_rele_internal(dvp, fp->fp_glob->fg_flag & O_EVTONLY, 0, 0);
+ 				vnode_put(dvp);
+@@ -4576,6 +4598,7 @@
+ 	}
+ 
+ 	FV_UNLOCK(fvdata);
++	vn_offset_unlock(fp->fp_glob);
+ out:
+ 	if (dvp) {
+ 		vnode_put(dvp);
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -11245,7 +11245,8 @@
+ 				union_step = error ? 2 : 0;
+ 			}
+ #endif /* CONFIG_MACF */
+-			int union_ref = error ? 0 : vnode_ref(uvp);
++			const int evtonly = fp->fp_glob->fg_flag & O_EVTONLY;
++			int union_ref = error ? 0 : vnode_ref_ext(uvp, evtonly, 0);
+ 			if (union_ref) {
+ 				union_step = 3;
+ 			}
+@@ -11253,7 +11254,7 @@
+ 				error = VNOP_OPEN(uvp, fp->fp_glob->fg_flag, &context);
+ 				if (error) {
+ 					union_step = 4;
+-					vnode_rele(uvp);        /* the reference taken above; the vnode_put below drops the iocount */
++					vnode_rele_internal(uvp, evtonly, 0, 0); /* the reference taken above; the vnode_put below drops the iocount */
+ 				}
+ 			}
+ 			native_union_readdir_report(vp, union_lookup, union_step, error ? error : union_ref);
+@@ -11263,12 +11264,12 @@
+ 					/* Close the old vnode to maintain proper lifecycle */
+ 					VNOP_CLOSE(vp, fp->fp_glob->fg_flag, &context);
+ 					fp->fp_glob->fg_offset = 0;
+-					vnode_rele(vp);
++					vnode_rele_internal(vp, evtonly, 0, 0);
+ 					vnode_put(vp);
+ 					vp = uvp;
+ 					goto unionread;
+ 				} else {
+-					vnode_rele(uvp);
++					vnode_rele_internal(uvp, evtonly, 0, 0);
+ 					vnode_put(uvp);
+ 				}
+ 			} else {
+diff --git a/bsd/vfs/vfs_lookup.c b/bsd/vfs/vfs_lookup.c
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -1921,10 +1921,16 @@
+ 		*--pp = '/';
+ 	}
+ 
+-	/* Evaluate the path in the underlying mount */
++	/* Evaluate the path in the underlying mount (hold iocount required by USEDVP in cache_lookup_path) */
++	vnode_t covered = dvp->v_mount ? dvp->v_mount->mnt_vnodecovered : NULLVP;
++	if (covered == NULLVP || vnode_getwithref(covered) != 0) {
++		error = ENOENT;
++		goto done;
++	}
+ 	NDINIT(&nd, LOOKUP, OP_LOOKUP, USEDVP, UIO_SYSSPACE, CAST_USER_ADDR_T(pp), ctx);
+-	nd.ni_dvp = dvp->v_mount->mnt_vnodecovered;
++	nd.ni_dvp = covered;
+ 	error = namei(&nd);
++	vnode_put(covered);
+ 	if (error == 0) {
+ 		/*
+ 		 * Only a directory below can hold the name: the base system keeps a symlink where the
+diff --git a/bsd/miscfs/bindfs/bind_vfsops.c b/bsd/miscfs/bindfs/bind_vfsops.c
+--- a/bsd/miscfs/bindfs/bind_vfsops.c
++++ b/bsd/miscfs/bindfs/bind_vfsops.c
+@@ -654,7 +654,16 @@
+ 		} else if (strncmp(lowerpath, rootpath, rootlen) == 0 && lowerpath[rootlen] == '/') {
+ 			relative = lowerpath + rootlen + 1;
+ 		}
+-		error = relative && *relative ? vnode_lookupat(relative, VNODE_LOOKUP_NOFOLLOW, vpp, ctx, bindm->bindm_rootvp) : ENOENT;
++		if (relative && *relative) {
++			/* Hold iocount on start_dvp as required by USEDVP in cache_lookup_path */
++			error = vnode_getwithref(bindm->bindm_rootvp);
++			if (error == 0) {
++				error = vnode_lookupat(relative, VNODE_LOOKUP_NOFOLLOW, vpp, ctx, bindm->bindm_rootvp);
++				vnode_put(bindm->bindm_rootvp);
++			}
++		} else {
++			error = ENOENT;
++		}
+ 	}
+ 	kfree_data(lowerpath, MAXPATHLEN);
+ 	kfree_data(rootpath, MAXPATHLEN);

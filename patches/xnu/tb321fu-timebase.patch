@@ -1,0 +1,31 @@
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -2358,6 +2358,10 @@
+ 	thread_exception_return();
+ }
+ 
++/* TB321FU uses MPIDR Aff1 0..7. Each boot CPU records only its
++ * own first control word. The high bit marks a valid sample. */
++uint32_t tb321fu_timebase_source[8];
++
+ static void
+ _enable_timebase_event_stream(uint32_t bit_index)
+ {
+@@ -2369,6 +2373,17 @@
+ 
+ 	__asm__ volatile ("mrs	%0, CNTKCTL_EL1" : "=r"(cntkctl));
+ 
++	/* EVENTI and EVNTIS have unknown warm-reset values. Program the
++	 * requested bit index independently of the previous timer user.
++	 * The 19.2 MHz board clock selects bit 4, without scaling.
++	 * Leave access permissions and unrelated controls to XNU. */
++	uint64_t mpidr;
++	__asm__ volatile ("mrs %0, MPIDR_EL1" : "=r"(mpidr));
++	uint32_t core = (uint32_t)((mpidr >> 8) & 0xff);
++	if (core < 8 && !(mpidr & 0xff) && !tb321fu_timebase_source[core]) {
++		tb321fu_timebase_source[core] = 0x80000000U | (uint32_t)(cntkctl & 0x203ffU);
++	}
++	cntkctl &= ~((uint64_t)CNTKCTL_EL1_EVENTI_MASK | (1ULL << 17));
+ 	cntkctl |= (bit_index << CNTKCTL_EL1_EVENTI_SHIFT);
+ 	cntkctl |= CNTKCTL_EL1_EVNTEN;
+ 	cntkctl |= CNTKCTL_EL1_EVENTDIR; /* 1->0; why not? */

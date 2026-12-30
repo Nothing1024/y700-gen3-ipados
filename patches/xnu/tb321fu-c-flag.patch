@@ -1,0 +1,62 @@
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -376,6 +376,16 @@
+ 	configure_timer_apple_regs();
+ 	wfe_timeout_configure();
+ 	wfe_timeout_init();
++#if defined(TB321FU_CPU_C_FLAG)
++#if TB321FU_CPU_C_FLAG != 1 || defined(TB321FU_CORE_ENTRY) || defined(TB321FU_CORE_QUERY) || \
++    defined(TB321FU_CPU_START_TIMING) || defined(TB321FU_CAPTURE_WARM) || \
++    defined(TB321FU_NOTIFY_TIMING) || defined(TB321FU_NOTIFY_SNAPSHOT) || defined(TB321FU_CPU_ROOT_CLEAN)
++#error C progress bits require an isolated ordinary boot without a firmware survey
++#endif
++	extern uint32_t tb321fu_cpu_c_entered[8][32];
++	__atomic_store_n(&tb321fu_cpu_c_entered[0][0], 1U, __ATOMIC_RELEASE);
++#endif
++#line 379
+ 
+ 	configure_misc_apple_boot_args();
+ 	configure_misc_apple_regs(true);
+@@ -674,7 +684,10 @@
+ /* TB321FU 21H461 standalone observations only. Each secondary owns its
+  * first timestamp in normal kernel memory after the MMU and PAN are up. */
+ uint64_t tb321fu_arm_entry[8][16] __attribute__((aligned(128)));
+-#endif
++#elif defined(TB321FU_CPU_C_FLAG)
++uint32_t tb321fu_cpu_c_entered[8][32] __attribute__((aligned(128)));
++#endif
++#line 678
+ 
+ /*
+  * Routine:        arm_init_cpu
+@@ -706,6 +719,14 @@
+ 	configure_misc_apple_regs(false);
+ #endif
+ 
++#if defined(TB321FU_CPU_C_FLAG)
++	/* Each secondary writes only its own slot on the initial entry. */
++	const unsigned logical = (unsigned)cpu_data_ptr->cpu_number;
++	if (logical > 0 && logical < 8 && !(cpu_data_ptr->cpu_flags & SleepState)) {
++		__atomic_store_n(&tb321fu_cpu_c_entered[logical][0], 1U, __ATOMIC_RELEASE);
++	}
++#endif
++#line 709
+ 	cpu_data_ptr->cpu_flags &= ~SleepState;
+ 
+ 
+--- a/osfmk/conf/Makefile.template
++++ b/osfmk/conf/Makefile.template
+@@ -393,6 +393,13 @@
+ tb321fu_arm_entry_selected := 1
+ arm_init.o_CFLAGS_ADD += -DTB321FU_CORE_ENTRY=1
+ endif
++ifeq ($(TB321FU_CPU_C_FLAG),1)
++ifneq ($(filter 1,$(TB321FU_CORE_ENTRY) $(TB321FU_CORE_QUERY) $(TB321FU_CPU_START_TIMING) $(TB321FU_CAPTURE_WARM) $(TB321FU_NOTIFY_TIMING) $(TB321FU_NOTIFY_SNAPSHOT) $(TB321FU_CPU_ROOT_CLEAN)),)
++$(error C progress bits require a separate ordinary boot)
++endif
++tb321fu_arm_entry_selected := cflag
++arm_init.o_CFLAGS_ADD += -DTB321FU_CPU_C_FLAG=1
++endif
+ arm_init.o: .tb321fu-arm-entry
+ .tb321fu-arm-entry: ALWAYS
+ 	$(_v)$(REPLACECONTENTS) $@ $(tb321fu_arm_entry_selected)

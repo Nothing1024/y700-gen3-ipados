@@ -1,0 +1,44 @@
+--- a/package/Tb321fuStage3B.cpp
++++ b/package/Tb321fuStage3B.cpp
+@@ -204,11 +204,27 @@
+ extern "C" void tb321fu_motion_epoch(uint64_t);
+ #endif
+ 
++#if defined(TB321FU_NOTIFY_TIMING)
++#if TB321FU_NOTIFY_TIMING != 1 || !defined(TB321FU_CPU_START_TIMING) || TB321FU_CPU_START_TIMING != 1 || \
++    !defined(TB321FU_CORE_ENTRY) || TB321FU_CORE_ENTRY != 1 || !defined(TB321FU_CORE_QUERY) || \
++    TB321FU_CORE_QUERY != 1 || defined(TB321FU_CAPTURE_WARM)
++#error TB321FU_NOTIFY_TIMING requires the ordinary CPU query with C entry timing
++#endif
++// CPU indices 0..7 keep their original meanings. The driver uses 8 for these two global points.
++static uint64_t tb321fu_edge_ticks[2] __attribute__((aligned(128)));
++#endif
+ #if defined(TB321FU_CPU_START_TIMING)
+ static tb_timing::CoreTimes coreTimes{};
+ extern "C" void tb321fu_cpu_mark(unsigned cpu,unsigned phase){
+     uint64_t tick;
+     __asm__ volatile("isb\n\tmrs %0,cntpct_el0":"=r"(tick)::"memory");
++#if defined(TB321FU_NOTIFY_TIMING)
++    if(cpu==8 && phase<2){
++        uint64_t empty=0;
++        __atomic_compare_exchange_n(tb321fu_edge_ticks+phase,&empty,tick,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
++        return;
++    }
++#endif
+     coreTimes.record(cpu,phase,tick);
+ }
+ static void reportCoreTimes(unsigned sample,unsigned t){
+@@ -221,6 +237,13 @@
+         printf("[TB321FU-CORE-TIME] id=%u t=%u cpu=%u ticks=%llu/%llu/%llu/%llu/%llu\n",
+                sample,t,cpu,v[0],v[1],v[2],v[3],v[4]);
+     }
++#if defined(TB321FU_NOTIFY_TIMING)
++    // The post-call acquire comes first. Zero means the corresponding point was not observed.
++    const auto after=__atomic_load_n(tb321fu_edge_ticks+1,__ATOMIC_ACQUIRE);
++    const auto before=__atomic_load_n(tb321fu_edge_ticks,__ATOMIC_ACQUIRE);
++    printf("[TB321FU-EDGE] id=%u t=%u ticks=%llx/%llx\n",sample,t,
++           static_cast<unsigned long long>(before),static_cast<unsigned long long>(after));
++#endif
+ }
+ #endif
+ 

@@ -1,0 +1,60 @@
+--- a/Tb321fuVideoScrub.h
++++ b/Tb321fuVideoScrub.h
+@@ -173,12 +173,15 @@
+     uint64_t deadline;
+     bool (*cancelled)(void *);
+     void *context;
++    // Yield only between synchronous submissions for a new request on
++    // this same timeline. Never keep partial work on explicit cancel.
++    bool (*yield_to_owner)(void *);
+ };
+ 
+ static inline bool tb_scrub_ok(struct tb_scrub *s,struct tb_scrub_limit limit) {
+     if (limit.cancelled && limit.cancelled(limit.context)) return tb_scrub_fail(s,18,0);
+     if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>=limit.deadline) return tb_scrub_fail(s,17,0);
+-    return true;
++    return !limit.yield_to_owner || !limit.yield_to_owner(limit.context);
+ }
+ 
+ static inline bool tb_scrub_read(struct tb_scrub *s,unsigned position,uint8_t *dest,
+--- a/Tb321fuVideoScrubQueue.c
++++ b/Tb321fuVideoScrubQueue.c
+@@ -39,9 +39,16 @@
+     q->decoder_generation=0;
+ }
+ 
++static bool tb_scrub_cancelled(void *ctx) {
++    struct tb_scrub_queue *q=ctx;
++    TB_SCRUB_HOOK(q,1);
++    const uint64_t next=atomic_load(&q->wanted);
++    return !next || ((next>>5)&3u)!=q->movie ||
++           q->decoder_generation<=atomic_load(&q->drop_through);
++}
++
+ static bool tb_scrub_superseded(void *ctx) {
+     struct tb_scrub_queue *q=ctx;
+-    TB_SCRUB_HOOK(q,1);
+     return atomic_load(&q->wanted)!=q->running;
+ }
+ 
+@@ -60,7 +67,8 @@
+     if (q->decoder && (movie!=q->movie || q->decoder_generation<=atomic_load(&q->drop_through)))
+         tb_scrub_queue_reset(q);
+     if (atomic_load(&q->wanted)!=ticket) return;
+-    const struct tb_scrub_limit limit={start+2000000000ull,tb_scrub_superseded,q};
++    const struct tb_scrub_limit limit={start+2000000000ull,tb_scrub_cancelled,q,
++                                       tb_scrub_superseded};
+     struct tb_scrub_result result={.movie=movie,.position=position};
+     if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>=limit.deadline) result.stage=17;
+     else {
+@@ -71,6 +79,10 @@
+         }
+         if (!q->decoder) result.stage=1;
+         else if (!tb_scrub_read(q->decoder,position,q->scratch,sizeof q->scratch,limit)) {
++            // The next event can continue at the first unsubmitted frame.
++            // A movie switch, explicit cancellation or close still releases
++            // the old decoder before serving a different generation.
++            if (!q->decoder->stats.stage && tb_scrub_superseded(q)) return;
+             result.stage=q->decoder->stats.stage?q->decoder->stats.stage:19;
+             result.status=q->decoder->stats.status;
+         }

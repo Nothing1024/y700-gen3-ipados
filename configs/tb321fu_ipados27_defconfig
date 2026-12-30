@@ -1,0 +1,33 @@
+# TB321FU iPadOS 27.0.1 (24A446) arm64e 4 KiB kernel defconfig (--os ipados-27)
+# Shares xnu-12377.121.6 + arm64e with macos-27.3-26C5035r; keeps 4 KiB pages for Gate-1/2
+# bring-up while Gate-1 probes 8-core ID_AA64MMFR0_EL1.TGran16 for optional 16 KiB upgrade.
+CONFIG_XNU_BUILD_ARCHIVES=y
+CONFIG_XNU_ARM64_16K_PAGES=n
+CONFIG_XNU_NATIVE_CS_HASH_CACHE=y
+CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_DT_PANIC_REGION=y
+CONFIG_XNU_ARMVIRT_PLATFORM=n
+CONFIG_XNU_EXTRA_CFLAGS="-O2 -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding"
+# arm64e storage runtime: source-built IOBlockStorageDevice (iOS ABI) + TB321FU hard-locked ShengUfs.
+CONFIG_XNU_SOURCE_STORAGE=y
+CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
+CONFIG_XNU_NATIVE_RAM_BLOCK=y
+CONFIG_XNU_OWNER_ROOT_AUDIT=y
+CONFIG_XNU_OWNER_ROOT_TRUST=y
+CONFIG_XNU_OWNER_CACHE_MOUNT=y
+CONFIG_XNU_OWNER_CACHE_STARTUP=y
+CONFIG_XNU_OWNER_BOOT_MANIFEST=y
+CONFIG_XNU_OWNER_DATA_MOUNT=y
+CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
+CONFIG_XNU_NATIVE_LEGACY_DISPLAY=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
+# Auto-synced to your generated data-ipados27-*.dbr APFS Data volume UUID by scripts/stage-tb321fu-ipados27-runtime.py
+# (and strictly cross-checked inside kernel.macho by pack-tb321fu-ipados27-gate2.py).
+CONFIG_XNU_OWNER_DATA_VOLUME_UUID="00000000-0000-4000-8000-000000000027"
+CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/tb321fu-source-storage/libTbSourceStorage.a -Wl,-force_load,{tree}/build/tb321fu-stage3b/libTb321fuStage3B.a"
+# SM8650 Adreno 750v2 (0x43051401) GPU + GMU + HWSCHED + IOAcceleratorES (24A446)
+CONFIG_XNU_NATIVE_ADRENO=y

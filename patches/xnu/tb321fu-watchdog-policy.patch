@@ -1,0 +1,40 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8196,12 +8196,12 @@
+ 	int data_error = native_owner_data_prepare(p, (user_addr_t)scratch_addr);
+ 	boot_progress_stage("Data mount returned");
+ 	if (data_error) panic("offline scratch Data mount failed: %d", data_error);
+-#if defined(XNU_BOOT_PROGRESS) && XNU_BOOT_PROGRESS
+-	extern int sheng_boot_watchdog_policy(void *, uint64_t);
+-	boot_progress_stage("temporary watchdog launch policy enter");
+-	int policy_error=sheng_boot_watchdog_policy(p, (uint64_t)scratch_addr);
+-	if (policy_error) panic("sheng watchdog launch policy failed: %d", policy_error);
+-	boot_progress_stage("temporary watchdog launch policy ready");
+-#endif
++	extern int sheng_boot_watchdog_policy(void *, uint64_t) __attribute__((weak_import));
++	if (&sheng_boot_watchdog_policy) {
++		boot_progress_stage("temporary watchdog launch policy enter");
++		int policy_error = sheng_boot_watchdog_policy(p, (uint64_t)scratch_addr);
++		if (policy_error) panic("tb321fu watchdog launch policy failed: %d", policy_error);
++		boot_progress_stage("temporary watchdog launch policy ready");
++	}
+ #endif
+ #if CONFIG_MEMORYSTATUS
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -704,6 +704,7 @@
+ 
+ 	if (db_panic_str != NULL) {
+ 		extern void tb321fu_ramoops_puts(const char *s);
++		extern void tb321fu_ramoops_flush(void);
+ 		extern void tb321fu_warm_reset(void);
+ 		char rbuf[512];
+ 		tb321fu_ramoops_puts("\n[TB321FU_PANIC] ");
+@@ -717,6 +718,7 @@
+ 			tb321fu_ramoops_puts(db_panic_str);
+ 		}
+ 		tb321fu_ramoops_puts("\n");
++		tb321fu_ramoops_flush();
+ 		uint32_t do_reset = 0;
+ 		if (PE_parse_boot_argn("ramoops_reset", &do_reset, sizeof(do_reset)) && do_reset != 0) {
+ 			tb321fu_warm_reset();

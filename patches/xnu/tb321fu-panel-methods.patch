@@ -1,0 +1,38 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -6479,16 +6479,35 @@
+ }
+ } /* extern "C" */
+ 
++// Passive observations for the TB321FU timed display profile. Never retain inputs.
++extern "C" {
++extern unsigned tb321fu_monitor_panel_methods;
++unsigned tb321fu_monitor_panel_methods = 0;
++unsigned tb321fu_panel_kind(uint64_t, unsigned, const uint64_t *, unsigned) __attribute__((weak_import));
++void tb321fu_panel_method(unsigned, unsigned) __attribute__((weak_import));
++}
++
+ IOReturn
+ IOUserClient::callExternalMethod(uint32_t selector, IOExternalMethodArguments * args)
+ {
+ 	IOReturn ret;
+ 
+ 	ipcEnter(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
++	unsigned tb_panel_kind = 0;
++	if (__improbable((selector == 6 || selector == 72 || selector == 73) &&
++	    __atomic_load_n(&tb321fu_monitor_panel_methods, __ATOMIC_ACQUIRE)) &&
++	    &tb321fu_panel_kind && &tb321fu_panel_method) {
++		const bool scalar = selector == 72 && args && args->scalarInputCount == 4;
++		tb_panel_kind = tb321fu_panel_kind(getRegistryEntryID(), selector,
++		    scalar ? args->scalarInput : nullptr, scalar ? 4u : 0u);
++	}
+ 	if (uc2022) {
+ 		ret = ((IOUserClient2022 *) this)->externalMethod(selector, (IOExternalMethodArgumentsOpaque *) args);
+ 	} else {
+ 		ret = externalMethod(selector, args);
++	}
++	if (__improbable(tb_panel_kind != 0)) {
++		tb321fu_panel_method(tb_panel_kind, (unsigned)ret);
+ 	}
+ 	ipcExit(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
+ 

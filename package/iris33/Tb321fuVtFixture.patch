@@ -1,0 +1,183 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+TB321FU: one pinned 720p session per codec, after Tb321fuVtDelivery.patch.
+Single first picture by default. Optional sequences require the separate boot gate.
+Requires IrisMedia capture notes to carry the actual firmware data_offset.
+
+--- a/VtHost.cpp
++++ b/VtHost.cpp
+@@ -373,10 +373,25 @@
+ 
+ struct Event {
+     uint32_t kind, type, index, bytesused, flags;
++    uint32_t fixtureLength;
+     int64_t sec;
++    uint64_t fixtureBuffer;
+ };
+ 
+ struct Session {
++    struct {
++        int64_t frame;
++        unsigned slot, requests;
++        bool tried, pending, nv12;
++#if TB321FU_VT_SEQUENCE
++        struct {
++            int64_t frame[30];
++            uint64_t request[30];
++            unsigned requested, sent, taken;
++            bool enabled, stopped, inband;
++        } seq;
++#endif
++    } fixture = {};
+     Session *next = nullptr;
+     Client *client = nullptr;
+     uint8_t uuid[16] = {};
+@@ -556,12 +571,17 @@
+     uint32_t kind, session;
+     memcpy(&kind, event, 4);
+     memcpy(&session, event + 4, 4);
+-    Event e = {kind, 0, 0, 0, 0, 0};
++    Event e = {};
++    e.kind = kind;
+     if (kind == MediaEvtDqbuf && size >= 8 + sizeof(V4l2Buffer)) {
+         V4l2Buffer b;
+         memcpy(&b, event + 8, 88);
+         memcpy(&b.plane, event + 8 + 88, sizeof b.plane);
+         e.type = b.type; e.index = b.index; e.bytesused = b.plane.bytesused; e.flags = b.flags; e.sec = b.sec;
++        if (b.type == TypeCaptureMplane && b.memory == MemoryUserPtr && b.length == 1 && !b.plane.data_offset) {
++            e.fixtureLength = b.plane.length;
++            e.fixtureBuffer = b.plane.m;
++        }
+     } else if (kind == MediaEvtEvent && size >= 12) {
+         memcpy(&e.type, event + 8, 4);
+     }
+@@ -569,6 +589,10 @@
+     for (Session *s : gTable) {
+         if (!s || !s->open || s->device != device || s->v4l2 != session) continue;
+         IOLockLock(s->lock);
++        if (!s->fixture.slot) {
++            e.fixtureLength = 0;
++            e.fixtureBuffer = 0;
++        }
+         if (s->eventHead - s->eventTail < 64) s->events[s->eventHead++ % 64] = e;
+         IOLockUnlock(s->lock);
+         IOLockWakeup(s->lock, &s->events, false);
+@@ -826,6 +850,8 @@
+ }
+ bool directAllowed() { return directMode() == 1; }
+ bool directLayout() { return directMode() != 0; }
++
++#include "Tb321fuVtFixture.inc"
+ 
+ // Whether a pool surface lies as the device's CAPTURE layout does: one plane of `length` bytes from the luma's first byte, the
+ // chroma at captureStride rows times captureHeight after it, both planes captureStride a row, page aligned.
+@@ -949,6 +975,7 @@
+     int r = ioctl(s, IocGFmt, &f, sizeof f, sizeof f);
+     if (r) { failed(50, r); return false; }
+     s->captureWidth = f.width;
++    if (s->fixture.slot) s->fixture.nv12 = f.pixelformat == cc("21VN");
+     s->captureHeight = f.height;
+     s->captureStride = f.planes[0].bytesperline ? f.planes[0].bytesperline : f.width;
+     s->captureP010 = f.pixelformat == cc("010P");   // V4L2_PIX_FMT_P010
+@@ -1372,11 +1399,19 @@
+     if (index == OutputBuffers) return false;
+     const Session::Input input = s->inputs[s->inputTail++ % MaxInputs];
+     s->frameTimes[uint64_t(input.frame) % FrameTimes] = {input.frame, input.ptsUs};
++    const unsigned fixtureSlot = vtfixture::take(s, input);
++#if TB321FU_VT_SEQUENCE
++    const unsigned sequenceInput = vtfixture::sequence::take(s, input);
++#endif
+     s->output[index].queued = true;
+     IOLockUnlock(s->lock);
+     Mapped &out = s->output[index];
+     const uint32_t size = input.size < out.length ? input.size : uint32_t(out.length);
+     memcpy(out.bytes, input.bytes, size);
++    const bool fixtureMatch = vtfixture::matches(fixtureSlot, out, input, size);
++#if TB321FU_VT_SEQUENCE
++    const bool sequenceMatch = vtfixture::sequence::matches(s, sequenceInput, out, input, size);
++#endif
+     IOFree(input.bytes, input.capacity);
+     V4l2Buffer b = {};
+     b.index = index; b.type = TypeOutputMplane;
+@@ -1384,6 +1419,10 @@
+     b.plane.bytesused = size;
+     const int r = queueBuffer(s, b, out);
+     IOLockLock(s->lock);
++    if (!r && fixtureMatch) vtfixture::sent(s);
++#if TB321FU_VT_SEQUENCE
++    vtfixture::sequence::queued(s, sequenceInput, !r && sequenceMatch);
++#endif
+     if (r) {
+         failed(8, r);
+         out.queued = false;
+@@ -1579,7 +1618,17 @@
+         }
+         if (s->stopping) break;
+         const Event e = s->events[s->eventTail++ % 64];
++        const bool fixtureCheck = vtfixture::consume(s, e);
++#if TB321FU_VT_SEQUENCE
++        const unsigned sequencePicture = vtfixture::sequence::consume(s, e);
++#endif
+         IOLockUnlock(s->lock);
++#if TB321FU_VT_SEQUENCE
++        if (sequencePicture) vtfixture::sequence::complete(s, e, sequencePicture);
++#endif
++        if (fixtureCheck) {
++            vtfixture::note(s->fixture.slot, isOutstanding(s, e.sec) ? vtfixture::check(s, e) : vtfixture::Invalid);
++        }
+         if (e.kind == MediaEvtEvent && e.type == EventSourceChange) {
+             if (s->captureStreaming) {
+                 // Dynamic Resolution Change (DRC): tear down old CAPTURE queue & buffers, then re-query G_FMT & STREAMON.
+@@ -2911,6 +2960,7 @@
+     s->width = d.width;
+     s->height = d.height;
+     s->parametersSent = false;
++    vtfixture::start(s, d, fresh);
+     s->pendingFrames = 0;
+     s->device = decoderDevice();
+     if (s->device == ~0u) return -12906;
+@@ -3032,8 +3082,14 @@
+ constexpr int Deferred = 1;
+ int queueFrameAnswered(Session *s, const uint8_t *m, uint32_t n, uint64_t request, bool sync) {
+     int64_t frame = 0;
+-    paramS64(m, n, cc(",frm"), frame);
++    const bool framePresent = paramS64(m, n, cc(",frm"), frame);
+     IOLockLock(s->lock);
++#if TB321FU_VT_SEQUENCE
++    if (s->fixture.seq.enabled)
++        vtfixture::sequence::request(s, m, n, request, framePresent, frame);
++    else
++#endif
++        vtfixture::request(s, framePresent, frame);
+     const bool deferred = sync && s->decodeOrder && s->syncReplyCount < MaxSyncReplies;
+     delivery::note(sync ? delivery::DfrmSync : delivery::DfrmAsync);
+     if (s->decodeOrder) delivery::note(delivery::DfrmDecodeOrder);
+@@ -3213,6 +3269,29 @@
+ }  // namespace
+ 
+ extern "C" {
++
++// Only the diagnostic boot gate calls enable. Repeated enables never reset the budget.
++void tb321fu_vt_fixture_enable(void) {
++    __atomic_fetch_or(&vtfixture::claims, 1u, __ATOMIC_RELEASE);
++}
++
++// AVC then HEVC, each matched, passed, mismatched, invalid. Never export pixels or IDs.
++void tb321fu_vt_fixture(uint32_t out[8]) {
++    for (unsigned i = 8; i; --i) out[i - 1] = __atomic_load_n(&vtfixture::counts[i - 1], __ATOMIC_ACQUIRE);
++}
++
++#if TB321FU_VT_SEQUENCE
++// A single mode wins at boot. No rearm, rotation or mixing of counters.
++void tb321fu_vt_sequence_enable(void) {
++    uint32_t idle = 0;
++    __atomic_compare_exchange_n(&vtfixture::claims, &idle, 9u, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
++}
++
++void tb321fu_vt_sequence(uint32_t out[8]) {
++    for (unsigned i = 8; i; --i)
++        out[i - 1] = __atomic_load_n(&vtfixture::sequence::totals[i - 1], __ATOMIC_ACQUIRE);
++}
++#endif
+ 
+ // Whether the board has a media decoder or encoder: the transport publishes Apple's driver only then.
+ bool vt_host_available(void) { return decoderDevice() != ~0u || encoderDevice() != ~0u; }

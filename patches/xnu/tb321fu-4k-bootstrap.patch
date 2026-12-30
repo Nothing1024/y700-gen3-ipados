@@ -1,0 +1,18 @@
+--- a/osfmk/arm/pmap/pmap.h
++++ b/osfmk/arm/pmap/pmap.h
+@@ -116,10 +116,11 @@
+  */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 34)
+ #elif !defined(APPLE_ARM64_ARCH_FAMILY) && !__ARM_16K_PG__
+-/* Native 4 KiB: two roots plus up to seven L2 pages per 6 GiB mapping.
+- * The physical and virtual bases may each straddle an extra 1 GiB region.
+- */
+-#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 16)
++/* TB321FU: each 4 KiB L2 maps 1 GiB. For two 12 GiB mappings,
++ * reserve two L1 roots, 13 L2 pages each (unaligned bases), and
++ * one extra L2 per mapping for early virtual-memory reservations.
++ */
++#define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 30)
+ #else /* defined(ARM_LARGE_MEMORY) */
+ #define BOOTSTRAP_TABLE_SIZE (ARM_PGBYTES * 8)
+ #endif /* defined(ARM_LARGE_MEMORY) */

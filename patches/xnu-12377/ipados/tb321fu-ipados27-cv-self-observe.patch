@@ -1,0 +1,189 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -46,6 +46,8 @@
+ #include <libkern/OSDebug.h>
+ #include <DriverKit/OSAction.h>
+ #include <sys/proc.h>
++#include <sys/sysctl.h>
++#include <pexpert/pexpert.h>
+ #include <sys/kauth.h>
+ #include <sys/codesign.h>
+ #include <sys/code_signing.h>
+@@ -2811,6 +2813,108 @@
+ }
+ 
+ 
++/* Timed TB321FU CoreVideo experiment. Only aggregate this process's own
++ * outcomes. No port, input, output, selector, or other task's data is saved.
++ * Observation starts on the helper's first read, never on normal boots. */
++static int tb26_owner;
++enum tb26_field {
++	TB26_LOOKUPS, TB26_HITS, TB26_OPENS, TB26_ROOT_OPENS,
++	TB26_NEW, TB26_NEW_ERR, TB26_DONE, TB26_OK, TB26_OPEN_ERR,
++	TB26_CALLS, TB26_ROOT_CALLS, TB26_FAILURES, TB26_CALL_ERR, TB26_N
++};
++static uint32_t tb26_stats[TB26_N];
++
++static bool
++tb26_named(void)
++{
++	char name[17] = {};
++	proc_selfname(name, sizeof(name));
++	return strcmp(name, "tb321fu-cv27") == 0;
++}
++
++static bool
++tb26_self(void)
++{
++	int owner = __atomic_load_n(&tb26_owner, __ATOMIC_ACQUIRE);
++	return owner > 0 && owner == proc_selfpid() && tb26_named();
++}
++
++static bool
++tb26_arg(const char *key, int required)
++{
++	int value = -1;
++	return PE_parse_boot_argn(key, &value, sizeof(value)) && value == required;
++}
++
++static int
++tb26_read(__unused struct sysctl_oid *oidp, __unused void *arg1,
++    __unused int arg2, struct sysctl_req *req)
++{
++	const int pid = proc_selfpid();
++	if (req->newptr || pid <= 0 || !tb26_named() ||
++	    !tb26_arg("tb-sf", 1) || !tb26_arg("tb-live", 1) ||
++	    !tb26_arg("tb-g2", 2) || !tb26_arg("tb-fb", 3) ||
++	    !tb26_arg("autoreset", 95) || !tb26_arg("audio", 0) ||
++	    !tb26_arg("adsp", 2) || !tb26_arg("battery", 1)) {
++		return EPERM;
++	}
++	int expected = 0;
++	if (!__atomic_compare_exchange_n(&tb26_owner, &expected, pid, false,
++	    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && expected != pid) {
++		return EPERM;
++	}
++	uint32_t copy[TB26_N];
++	for (unsigned i = 0; i < TB26_N; ++i) {
++		copy[i] = __atomic_load_n(&tb26_stats[i], __ATOMIC_RELAXED);
++	}
++	return SYSCTL_OUT(req, copy, sizeof(copy));
++}
++
++SYSCTL_PROC(_kern, OID_AUTO, tb321fu_cvself26,
++    CTLTYPE_OPAQUE | CTLFLAG_RD | CTLFLAG_LOCKED,
++    0, 0, tb26_read, "S,tb321fu_cvself26", "Timed CoreVideo self observations");
++
++static void
++tb26_count(enum tb26_field field)
++{
++	__atomic_fetch_add(&tb26_stats[field], 1U, __ATOMIC_RELAXED);
++}
++
++static void
++tb26_error(enum tb26_field field, IOReturn result)
++{
++	if (result != kIOReturnSuccess) {
++		__atomic_store_n(&tb26_stats[field], (uint32_t)result, __ATOMIC_RELAXED);
++	}
++}
++
++static bool
++tb26_root(OSObject *obj)
++{
++	if (!obj || !obj->getMetaClass()) {
++		return false;
++	}
++	const char *type = obj->getMetaClass()->getClassName();
++	return type && (!strcmp(type, "IOSurfaceRoot") || !strcmp(type, "IOCoreSurfaceRoot"));
++}
++
++static void
++tb26_method(IOUserClient *client, IOReturn result)
++{
++	if (!tb26_self()) {
++		return;
++	}
++	tb26_count(TB26_CALLS);
++	const char *type = client->getMetaClass()->getClassName();
++	if (type && !strcmp(type, "IOSurfaceRootUserClient")) {
++		tb26_count(TB26_ROOT_CALLS);
++		if (result != kIOReturnSuccess) {
++			tb26_count(TB26_FAILURES);
++			tb26_error(TB26_CALL_ERR, result);
++		}
++	}
++}
++
+ static kern_return_t
+ internal_io_service_get_matching_service(
+ 	mach_port_t main_port,
+@@ -2832,6 +2936,12 @@
+ 	if ((dict = OSDynamicCast( OSDictionary, obj))) {
+ 		IOTaskRegistryCompatibilityMatching(current_task(), dict);
+ 		*service = IOService::copyMatchingService( dict );
++		if (tb26_self()) {
++			tb26_count(TB26_LOOKUPS);
++			if (tb26_root(*service)) {
++				tb26_count(TB26_HITS);
++			}
++		}
+ 		kr = *service ? kIOReturnSuccess : kIOReturnNotFound;
+ 	} else {
+ 		kr = kIOReturnBadArgument;
+@@ -4438,6 +4548,14 @@
+ 	bool           disallowAccess = false;
+ 
+ 	CHECK( IOService, _service, service );
++	const bool tb26_mine = tb26_self();
++	const bool tb26_surface = tb26_mine && tb26_root(service);
++	if (tb26_mine) {
++		tb26_count(TB26_OPENS);
++		if (tb26_surface) {
++			tb26_count(TB26_ROOT_OPENS);
++		}
++	}
+ 
+ 	if (!owningTask) {
+ 		return kIOReturnBadArgument;
+@@ -4488,6 +4606,10 @@
+ #endif
+ 		res = service->newUserClient( owningTask, (void *) owningTask,
+ 		    connect_type, propertiesDict, &client );
++		if (tb26_surface) {
++			tb26_count(TB26_NEW);
++			tb26_error(TB26_NEW_ERR, res);
++		}
+ 
+ 		if (propertiesDict) {
+ 			propertiesDict->release();
+@@ -4654,6 +4776,13 @@
+ 
+ 	*connection = client;
+ 	*result = res;
++	if (tb26_surface) {
++		tb26_count(TB26_DONE);
++		if (res == kIOReturnSuccess) {
++			tb26_count(TB26_OK);
++		}
++		tb26_error(TB26_OPEN_ERR, res);
++	}
+ 
+ 	return err;
+ }
+@@ -5175,6 +5304,7 @@
+ 		structureVariableOutputData->release();
+ 	}
+ 
++	tb26_method(client, ret);
+ 	return ret;
+ }
+ 
+@@ -5278,6 +5408,7 @@
+ 		outputMD->release();
+ 	}
+ 
++	tb26_method(client, ret);
+ 	return ret;
+ }
+ 

@@ -1,0 +1,14 @@
+diff --git a/osfmk/arm/rtclock.c b/osfmk/arm/rtclock.c
+--- a/osfmk/arm/rtclock.c
++++ b/osfmk/arm/rtclock.c
+@@ -477,3 +477,9 @@
+
+-	*microsecs = (uint32_t)(abstime / rtclock_usec_divisor);
++#if DEVELOPMENT || DEBUG
++	/* Keep fractional ticks per microsecond, e.g. 19.2 on TB321FU. */
++	*microsecs = (uint32_t)((abstime * USEC_PER_SEC) / rtclock_sec_divisor);
++#else
++	/* The RELEASE image is the comparison reference used for symbol matching. */
++	*microsecs = (uint32_t)(abstime / rtclock_usec_divisor);
++#endif
+ }

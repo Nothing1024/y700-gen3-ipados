@@ -1,0 +1,48 @@
+--- a/pexpert/conf/Makefile.template
++++ b/pexpert/conf/Makefile.template
+@@ -72,2 +72,45 @@
+ # Rebuild if per-file overrides change
++# A private 120 s profile selects a distinct input and object. Do not touch
++# pe_init.o or its per-file flags, including XNU_DT_PANIC_REGION.
++tb321fu_progress_active := 0
++ifneq ($(XNU_BOOTSTRAP),1)
++ifneq ($(strip $(TB321FU_COMPACT_PROGRESS)),)
++ifneq ($(TB321FU_COMPACT_PROGRESS),0)
++ifneq ($(TB321FU_COMPACT_PROGRESS),1)
++$(error Invalid TB321FU compact observation selection)
++endif
++ifeq ($(strip $(UNIXNU_GENERATED_DIR)),)
++$(error Missing generated source directory for TB321FU compact observation)
++endif
++ifneq ($(words $(filter pe_init.o,$(OBJS))),1)
++$(error Expected exactly one platform initializer)
++endif
++ifneq ($(words $(filter pe_init.o,$(COBJS))),1)
++$(error Expected exactly one C platform initializer)
++endif
++tb321fu_progress_active := 1
++tb321fu_progress_dir := $(UNIXNU_GENERATED_DIR)/tb321fu-compact
++tb321fu_progress_src := $(tb321fu_progress_dir)/tb321fu_pe_progress.c
++OBJS := $(subst pe_init.o,tb321fu_pe_progress.o,$(OBJS))
++COBJS := $(subst pe_init.o,tb321fu_pe_progress.o,$(COBJS))
++CFILES := $(subst $(SOURCE_DIR)/pexpert/arm/pe_init.c,$(tb321fu_progress_src),$(CFILES))
++tb321fu_pe_progress.o_CFLAGS_ADD := $(pe_init.o_CFLAGS_ADD)
++tb321fu_pe_progress.o_CFLAGS_RM := $(pe_init.o_CFLAGS_RM)
++tb321fu_pe_progress.o_CWARNFLAGS_ADD := $(pe_init.o_CWARNFLAGS_ADD)
++tb321fu_pe_progress.o_INCFLAGS := $(pe_init.o_INCFLAGS) -I$(SOURCE_DIR)/pexpert/arm
++-include tb321fu_pe_progress.d
++tb321fu_pe_progress.o: $(tb321fu_progress_src) $(tb321fu_progress_dir)/TBProgress.h
++	${C_RULE_0}
++	${C_RULE_1A} $(tb321fu_progress_src)
++	${C_RULE_2}
++	${C_RULE_3}
++	$(if ${C_RULE_4A},${C_RULE_4A}$(tb321fu_progress_src))
++endif
++endif
++endif
++# A cached normal object may predate the selected list and vice versa.
++$(COMPONENT).filelist: .tb321fu-pe-selection
++.tb321fu-pe-selection: ALWAYS
++	$(_v)$(REPLACECONTENTS) $@ $(tb321fu_progress_active)
++
+ ${OBJS}: $(firstword $(MAKEFILE_LIST))

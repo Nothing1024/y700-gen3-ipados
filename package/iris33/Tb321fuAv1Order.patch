@@ -1,0 +1,138 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+TB321FU: preserve AV1 temporal unit order on both first submit and idle replay.
+Adapted for the local Iris33 fork from UniXNU/QcomIris 3944d594347d39c4723e6fb41ac37018483e13e5.
+
+--- a/VtHost.cpp
++++ b/VtHost.cpp
+@@ -1669,11 +1669,14 @@
+ bool av1Session(const Session *s) { return s->codec == cc("av01"); }
+ 
+ // Scan AV1 low-overhead bitstream OBUs (obu_has_size_field=1) to detect Sequence Header, Temporal Delimiter, and keyframe.
+-void av1ScanObus(const uint8_t *p, const uint8_t *end, bool &hasSeqHdr, bool &hasTd, bool &isKey) {
++// Return the byte length of an existing leading delimiter, including the size field.
++uint32_t av1ScanObus(const uint8_t *p, const uint8_t *end, bool &hasSeqHdr, bool &isKey) {
++    const uint8_t *start = p;
++    uint32_t td = 0;
+     hasSeqHdr = false;
+-    hasTd = false;
+     isKey = false;
+     while (p < end) {
++        const bool first = p == start;
+         const uint8_t hdr = *p++;
+         if (hdr & 0x80u) break;
+         const uint8_t obuType = (hdr >> 3) & 0x0fu;
+@@ -1696,14 +1699,28 @@
+         }
+         if (obuType == 1u) {
+             hasSeqHdr = true;
+-        } else if (obuType == 2u) {
+-            hasTd = true;
+-        } else if ((obuType == 3u || obuType == 6u) && obuSize >= 1) {
+-            const uint8_t b0 = p[0];
+-            if ((b0 & 0x80u) == 0 && ((b0 >> 5) & 3u) == 0) isKey = true;
++        } else if (obuType == 2u && first && hasSize) {
++            td = uint32_t(p - start) + uint32_t(obuSize);
++        } else if (obuType == 3u || obuType == 6u) {
++            // A later sequence header belongs to a different picture.
++            if (obuSize) isKey = (p[0] & 0xe0u) == 0;
++            break;
+         }
+         p += obuSize;
+     }
++    return td;
++}
++
++// Keep the temporal delimiter before av1C configOBUs on both queue and replay.
++// The caller reserves the whole sample and two extra bytes if td is zero.
++uint32_t av1WriteDelimiter(uint8_t *out, const uint8_t *sample, uint32_t td) {
++    if (td) {
++        memcpy(out, sample, td);
++        return td;
++    }
++    out[0] = 0x12;
++    out[1] = 0;
++    return 2;
+ }
+ 
+ // The avcC or hvcC of the session's parameter sets.
+@@ -2716,17 +2733,16 @@
+     for (unsigned i = 0; i < s->replayCount; ++i) {
+         const Session::Saved &saved = s->replay[i];
+         const bool av1 = av1Session(s);
+-        bool hasSeqHdr = false, hasTd = false, isKey = false;
+-        if (av1) av1ScanObus(saved.bytes, saved.bytes + saved.size, hasSeqHdr, hasTd, isKey);
+-        const uint32_t td = (av1 && !hasTd) ? 2u : 0u;
++        bool hasSeqHdr = false, isKey = false;
++        const uint32_t td = av1 ? av1ScanObus(saved.bytes, saved.bytes + saved.size, hasSeqHdr, isKey) : 0;
++        const uint32_t added = (av1 && !td) ? 2u : 0u;
+         const uint32_t prefix = (!s->parametersSent && (!av1 || !hasSeqHdr)) ? s->parameterSetsSize : 0u;
+-        uint8_t *bytes = static_cast<uint8_t *>(IOMalloc(td + prefix + saved.size));
++        uint8_t *bytes = static_cast<uint8_t *>(IOMalloc(added + prefix + saved.size));
+         if (!bytes) return;
+-        uint32_t at = 0;
+-        if (td) { bytes[at++] = 0x12; bytes[at++] = 0x00; }
++        uint32_t at = av1 ? av1WriteDelimiter(bytes, saved.bytes, td) : 0;
+         if (prefix) { memcpy(bytes + at, s->parameterSets, prefix); at += prefix; }
+-        memcpy(bytes + at, saved.bytes, saved.size);
+-        at += saved.size;
++        memcpy(bytes + at, saved.bytes + td, saved.size - td);
++        at += saved.size - td;
+         s->parametersSent = true;
+         s->inputs[s->inputHead++ % MaxInputs] = {saved.frame, bytes, at, at, saved.ptsUs, saved.tid};
+     }
+@@ -2932,8 +2948,8 @@
+         return frameType == 0;
+     }
+     if (av1Session(s)) {
+-        bool hasSeqHdr = false, hasTd = false, isKey = false;
+-        av1ScanObus(p, end, hasSeqHdr, hasTd, isKey);
++        bool hasSeqHdr = false, isKey = false;
++        av1ScanObus(p, end, hasSeqHdr, isKey);
+         return isKey;
+     }
+     while (uint32_t(end - p) > s->nalLength) {
+@@ -3037,23 +3053,16 @@
+     // The temporal layer of the frame's first VCL NAL unit (HEVC types 0-31; nuh_temporal_id_plus1 the low 3 bits of byte 2).
+     uint8_t tid = 0;
+     if (av1Session(s)) {
+-        bool hasSeqHdr = false, hasTd = false, isKey = false;
+-        av1ScanObus(p, end, hasSeqHdr, hasTd, isKey);
+-        if (!hasTd) {
+-            bytes[at++] = 0x12;   // OBU_TEMPORAL_DELIMITER (type=2, has_size_field=1)
+-            bytes[at++] = 0x00;   // obu_size=0
+-        }
+-        if (!s->parametersSent) {
+-            if (!hasSeqHdr && s->parameterSetsSize && at + s->parameterSetsSize <= capacity) {
+-                memcpy(bytes + at, s->parameterSets, s->parameterSetsSize);
+-                at += s->parameterSetsSize;
+-            }
+-            s->parametersSent = true;
+-        }
+-        prefix = at;
+-        if (at + sdat.size > capacity) { IOFree(bytes, capacity); return -12902; }
+-        memcpy(bytes + at, sdat.body, sdat.size);
+-        at += sdat.size;
++        bool hasSeqHdr = false, isKey = false;
++        const uint32_t td = av1ScanObus(p, end, hasSeqHdr, isKey);
++        const uint32_t config = !s->parametersSent && !hasSeqHdr ? s->parameterSetsSize : 0;
++        prefix = (td ? 0u : 2u) + config;   // bytes added to the original sample
++        if (prefix > capacity || sdat.size > capacity - prefix) { IOFree(bytes, capacity); return -12902; }
++        at = av1WriteDelimiter(bytes, p, td);
++        if (config) { memcpy(bytes + at, s->parameterSets, config); at += config; }
++        memcpy(bytes + at, p + td, sdat.size - td);
++        at += sdat.size - td;
++        s->parametersSent = true;
+     } else {
+         if (!s->parametersSent) {
+             memcpy(bytes, s->parameterSets, s->parameterSetsSize);
+@@ -3122,7 +3131,9 @@
+         uint8_t *copy = nullptr;
+         if (s->replayCount < MaxReplay && s->replaySize + (at - prefix) <= MaxReplayBytes &&
+             (copy = static_cast<uint8_t *>(IOMalloc(at - prefix)))) {
+-            memcpy(copy, bytes + prefix, at - prefix);
++            // av1C can be inserted inside the sample, after its delimiter.
++            // Save the original OBUs so replay reassembles exactly the same unit.
++            memcpy(copy, av1Session(s) ? sdat.body : bytes + prefix, at - prefix);
+             s->replay[s->replayCount++] = {frame, copy, at - prefix, ptsUs, tid};
+             s->replaySize += at - prefix;
+         } else {

@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Generate a three-frame APNG and independent RGBA8 oracles. No input, codec or playback."""
+from binascii import crc32
+from hashlib import sha256
+from struct import pack, unpack
+import sys
+import unittest
+from zlib import decompress
+
+
+# Full canvas SOURCE, disposal NONE. The hidden RGB of the last clear tile
+# is intentional. A premultiplied 8-bit target must still hold clear black.
+PALETTE = (0xff0000ff, 0x00ff00aa, 0x0000ff55, 0x00000000,
+           0x00ffff55, 0xff00ffaa, 0xffffffff, 0xffff0000)
+BACK = (0x00ffffff, 0xff0000ff)
+DELAY = (8, 13, 21)
+MAGIC = b'\x89PNG\r\n\x1a\n'
+
+
+def chunk(kind, data=b''):
+    return pack('>I', len(data)) + kind + data + pack('>I', crc32(kind + data))
+
+
+def deflate(rows):
+    """One fixed Huffman block. Known repetitions have exact lengths and distances."""
+    bits = [1, 1, 0]  # final block, fixed code
+    def put(value, width, *, extra=False):
+        order = range(width) if extra else reversed(range(width))
+        bits.extend((value >> i) & 1 for i in order)
+    def literal(n):
+        if n < 144:
+            put(48 + n, 8)
+        else:
+            put(256 + n, 9)
+    raw = bytearray()
+    for row in rows:
+        literal(0)  # PNG filter None
+        scan = bytearray([0])
+        for value in row:
+            pixel = pack('>I', value)
+            scan.extend(pixel * 8)
+            for n in pixel:
+                literal(n)
+            put(271 - 256, 7)  # 28 bytes, back-reference distance 4
+            put(1, 2, extra=True)
+            put(3, 5)
+        raw.extend(scan * 8)
+        for _ in range(7):
+            put(192, 8)  # symbol 280, length 115 + 14 = 129, distance 129
+            put(14, 4, extra=True)
+            put(14, 5)
+            put(0, 6, extra=True)
+    put(0, 7)  # end of block
+    bits.extend([0] * (-len(bits) % 8))
+    body = bytes(sum(v << i for i, v in enumerate(bits[k:k+8])) for k in range(0, len(bits), 8))
+    a, b = 1, 0
+    for n in raw:
+        a = (a + n) % 65521
+        b = (b + a) % 65521
+    return b'\x78\x01' + body + pack('>HH', b, a)
+
+
+def fixture():
+    blob = MAGIC + chunk(b'IHDR', pack('>IIBBBBB', 32, 16, 8, 6, 0, 0, 0))
+    blob += chunk(b'sRGB', b'\0') + chunk(b'acTL', pack('>II', 3, 1))
+    seq = 0
+    for i, shift in enumerate((0, 3, 6)):
+        blob += chunk(b'fcTL', pack('>IIIIIHHBB', seq, 32, 16, 0, 0, DELAY[i], 100, 0, 0))
+        seq += 1
+        order = PALETTE[shift:] + PALETTE[:shift]
+        stream = deflate((order[:4], order[4:]))
+        if i == 0:
+            blob += chunk(b'IDAT', stream)
+        else:
+            blob += chunk(b'fdAT', pack('>I', seq) + stream)
+            seq += 1
+    return blob + chunk(b'IEND')
+
+
+def readback(blob):
+    """Strict fixture parser. Only uses zlib to expand our hand-coded stream."""
+    assert blob.startswith(MAGIC)
+    it = memoryview(blob)[8:]
+    frames, times = [], []
+    seq = 0
+    for expected in (b'IHDR', b'sRGB', b'acTL', b'fcTL', b'IDAT', b'fcTL',
+                     b'fdAT', b'fcTL', b'fdAT', b'IEND'):
+        size, kind = unpack('>I4s', it[:8])
+        assert kind == expected and size <= 256
+        data = bytes(it[8:8+size])
+        assert unpack('>I', it[8+size:12+size])[0] == crc32(kind + data)
+        it = it[size+12:]
+        if kind == b'IHDR':
+            assert unpack('>IIBBBBB', data) == (32, 16, 8, 6, 0, 0, 0)
+        elif kind == b'sRGB':
+            assert data == b'\0'
+        elif kind == b'acTL':
+            assert unpack('>II', data) == (3, 1)
+        elif kind == b'fcTL':
+            tag, w, h, x, y, n, d, disposal, blend = unpack('>IIIIIHHBB', data)
+            assert (tag, w, h, x, y, d, disposal, blend) == (seq, 32, 16, 0, 0, 100, 0, 0)
+            times.append(10000*n)
+            seq += 1
+        elif kind == b'IEND':
+            assert not data and not it
+        else:
+            if kind == b'fdAT':
+                assert unpack('>I', data[:4])[0] == seq
+                seq += 1
+                data = data[4:]
+            pixels = decompress(data)
+            assert len(pixels) == 16 * 129 and not any(pixels[::129])
+            frames.append([pixels[k:k+4] for y in range(16) for k in range(y*129+1, y*129+129, 4)])
+    assert seq == 5 and len(frames) == 3 and times == [80000,130000,210000]
+    return frames
+
+
+def expected(i, tile, base):
+    # Independent tile selectors and 0/255 masks, no image decoding here.
+    p = ((0,1,2,3,4,5,6,7), (3,4,5,6,7,0,1,2), (6,7,0,1,2,3,4,5))[i][tile]
+    a = (255,170,85,0,85,170,255,0)[p]
+    bits = (4,2,1,0,3,5,7,6)[p]
+    underneath = (0,3,4)[base]
+    return bytes([(a if bits & m else 0) + (255-a if underneath & m else 0)
+                  for m in (4,2,1)] + [255 if base else a])
+
+
+def table(mode):
+    return b''.join(expected(i, tile, base) for i in range(3) for tile in range(8) for base in mode)
+
+
+def emit():
+    out = ["// SPDX-License-Identifier: BSD-2-Clause-Patent",
+           "// Generated by tests/test_ipados27_app_anim_fixture114.py --emit. No external media.",
+           "#pragma once", "#include <stdint.h>", ""]
+    for name, data in (("app114PNG", fixture()), ("app114Matte", pack('>II', *BACK)),
+                       ("app114Expected", table((0, 1, 2)))):
+        out.append("static const uint8_t " + name + "[] = {")
+        for off in range(0, len(data), 12):
+            out.append("    " + ", ".join("0x%02x" % b for b in data[off:off+12]) + ",")
+        out.extend(["};", ""])
+    out.append("static const unsigned app114DelayUS[] = {80000, 130000, 210000};")
+    return "\n".join(out) + "\n"
+
+
+def oracle(frames, mode):
+    faults = dict(copy=0, over=0)
+    for i, frame in enumerate(frames):
+        for n, px in enumerate(frame):
+            x, y = n % 32, n // 32
+            tile = 4*(y//8) + x//8
+            matte = (x//4 ^ y//4) & 1
+            rgb, a = px[:3], px[3]
+            if mode == 'opaque':
+                a = 255
+            image = bytes([c*a//255 for c in rgb] + [a])
+            under = pack('>I', BACK[matte])
+            over = bytes([(c*a + b*(255-a))//255 for c, b in zip(rgb, under)] + [255])
+            if mode == 'copied':
+                over = image
+            faults['copy'] += image != expected(i, tile, 0)
+            faults['over'] += over != expected(i, tile, 1 + matte)
+    return faults['copy'], faults['over']
+
+
+class Fixture(unittest.TestCase):
+    def test_layout(self):
+        blob = fixture()
+        self.assertEqual(len(blob), 530)
+        self.assertEqual(sha256(blob).hexdigest(),
+                         'cb6c68c8363cee31546372290aaa9e4a7276cb2218c475dcf57cb28ef38e1a20')
+        frames = readback(blob)
+        self.assertEqual(oracle(frames, 'exact'), (0, 0))
+        self.assertEqual([len(frame) for frame in frames], [512,512,512])
+        for frame in frames:
+            self.assertEqual([sum(px[3] == a for px in frame) for a in (0,85,170,255)], [128]*4)
+        self.assertEqual(len(table((0, 1, 2))), 288)
+        self.assertEqual(emit().count("static const"), 4)
+
+    def test_sensitivity(self):
+        frames = readback(fixture())
+        self.assertEqual(oracle(frames, 'copied'), (0, 1152))
+        self.assertEqual(oracle(frames, 'opaque'), (1152, 1056))
+        self.assertEqual(oracle([frames[0]] * 3, 'exact'), (1024, 960))
+        self.assertEqual(oracle(frames[::-1], 'exact'), (1024, 1024))
+        self.assertGreater(oracle([f[::-1] for f in frames], 'exact')[0], 0)
+
+    def test_timings_and_ownership(self):
+        blob = fixture()
+        def control(tag, delay, blend=0):
+            return chunk(b'fcTL', pack('>IIIIIHHBB', tag, 32, 16, 0, 0, delay, 100, 0, blend))
+        for other in (control(1,8), control(1,13,1), control(2,13)):
+            with self.assertRaises(AssertionError):
+                readback(blob.replace(control(1,13), other))
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--emit']:
+        readback(fixture())
+        print(emit(), end='')
+    elif sys.argv[1:] == ['--summary']:
+        raw = fixture()
+        frames = readback(raw)
+        print('length', len(raw), 'sha256', sha256(raw).hexdigest())
+        for mode, pattern in (('exact', frames), ('opaque', frames), ('copied', frames),
+                              ('repeat', frames[:1]*3), ('reverse', frames[::-1])):
+            print(mode, 'copy_errors, over_errors', oracle(pattern, mode))
+    else:
+        unittest.main()

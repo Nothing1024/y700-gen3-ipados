@@ -1,0 +1,29 @@
+--- a/src/plugin/M2AResources.m
++++ b/src/plugin/M2AResources.m
+@@ -16,6 +16,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifdef M2A_ENABLE_COMPILER
++#include "Tb321fuCpuQuartz.h"
++#endif
+ #include <time.h>
+ #include <unistd.h>
+ 
+@@ -3064,9 +3067,13 @@
+             uint32_t entryCount = 0u;
+             const void *bytes = [_libraryData bytes];
+             size_t len = (size_t)[_libraryData length];
+-            (void)m2a_metallib_list_fc_names(bytes, len,
+-                                             fnName && fnName[0] != '\0' ? fnName : NULL,
+-                                             &entries, &entryCount);
++            if (!_hasLibDigest || !bytes || len != tb_cpu_quartz_length ||
++                [_libraryData respondsToSelector:@selector(mutableBytes)] ||
++                !tb_cpu_quartz_copy(_libDigest, len, fnName, &entries, &entryCount)) {
++                (void)m2a_metallib_list_fc_names(bytes, len,
++                                                 fnName && fnName[0] != '\0' ? fnName : NULL,
++                                                 &entries, &entryCount);
++            }
+             if (_fcCacheCount == _fcCacheCap) {
+                 uint32_t newCap = (_fcCacheCap > 0u) ? (_fcCacheCap * 2u) : 8u;
+                 struct m2a_lib_fc_cache_entry *grown =

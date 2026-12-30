@@ -1,0 +1,49 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1625,6 +1625,24 @@
+ 	p->p_xstat = rv;
+ 	p->p_lflag |= jetsam_flags;
+ 
++#if defined(TB321FU_APP_TIMES) && TB321FU_APP_TIMES == 1
++	/* Observe a committed exit exactly once. No description or PID. */
++	extern void tb321fu_note_app_exit(unsigned int, unsigned int, unsigned int, unsigned int,
++	    unsigned int, unsigned long long);
++	const char *tbn = p->p_comm;
++	unsigned int tbr = !strcmp(tbn, "backboardd") ? 0u :
++	    !strcmp(tbn, "SpringBoard") ? 1u : !strcmp(tbn, "mediaserverd") ? 2u : 3u;
++	if (tbr < 3u) {
++		const unsigned int tbns = exit_reason ? exit_reason->osr_namespace : 0u;
++		const unsigned long long tbcode = exit_reason &&
++		    (tbns == OS_REASON_JETSAM || tbns == OS_REASON_SIGNAL || tbns == OS_REASON_WATCHDOG ||
++		    tbns == OS_REASON_RUNNINGBOARD || tbns == OS_REASON_DYLD || tbns == OS_REASON_LIBSYSTEM)
++		    ? (unsigned long long)exit_reason->osr_code : 0ULL;
++		tb321fu_note_app_exit(tbr, (unsigned int)WTERMSIG(rv),
++		    (unsigned int)WEXITSTATUS(rv), jetsam_flags != 0, tbns, tbcode);
++	}
++#endif
++
+ 	proc_transend(p, 1);
+ 	proc_unlock(p);
+ 
+--- a/bsd/conf/Makefile.template
++++ b/bsd/conf/Makefile.template
+@@ -538,6 +538,19 @@
+ # Rebuild if per-file overrides change
+ ${OBJS}: $(firstword $(MAKEFILE_LIST))
+ 
++# Rebuild only the affected BSD object when the timed event probe changes.
++tb321fu_exit_report := 0
++ifeq ($(TB321FU_APP_TIMES),1)
++ifneq ($(TB321FU_LPASS),1)
++$(error TB321FU app observations require a timed desktop)
++endif
++tb321fu_exit_report := 1
++kern_exit.o_CFLAGS_ADD += -DTB321FU_APP_TIMES=1
++endif
++kern_exit.o: .tb321fu-exit-report
++.tb321fu-exit-report: ALWAYS
++	$(_v)$(REPLACECONTENTS) $@ $(tb321fu_exit_report)
++
+ # Rebuild if global compile flags change
+ $(COBJS): .CFLAGS
+ .CFLAGS: ALWAYS

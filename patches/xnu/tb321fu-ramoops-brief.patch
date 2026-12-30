@@ -1,0 +1,95 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -218,6 +218,82 @@
+ 	return x0;
+ }
+ 
++/* An independent record in each existing 31-frame zone. Its CRC
++ * protects the measurements; text_crc protects the complete text ring.
++ * No write outside the original 31 * 32 KiB. Only the final timed reset
++ * uses the compact suffix, so panic and startup logs retain 31 copies. */
++static uint32_t tb321fu_brief[64];
++void tb321fu_ramoops_brief(const uint32_t *values);
++void
++tb321fu_ramoops_brief(const uint32_t *values)
++{
++	if (!values || !values[0] || !values[1]) {
++		return;
++	}
++	for (unsigned i = 0; i < 60; ++i) {
++		tb321fu_brief[2 + i] = values[i];
++	}
++	tb321fu_brief[0] = 0x4d423354u; /* T3BM */
++	tb321fu_brief[1] = 0x32494e49u; /* INI2 */
++}
++
++static uint32_t
++tb321fu_crc_byte(uint32_t crc, uint8_t value)
++{
++	crc ^= value;
++	for (unsigned i = 0; i < 8; ++i) {
++		crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
++	}
++	return crc;
++}
++
++static void
++tb321fu_stamp_brief(uint32_t total, volatile uint8_t *zone)
++{
++	if (!zone || !tb321fu_brief[0]) {
++		return;
++	}
++	uint32_t len = total > TB321FU_LOG_CAP ? TB321FU_LOG_CAP : total;
++	uint32_t pos = total > TB321FU_LOG_CAP ? total % TB321FU_LOG_CAP : 0;
++	uint32_t crc = ~0u, block = ~0u, castagnoli = ~0u;
++	tb321fu_brief[52] = len;
++	for (unsigned i = 0; i < 8; ++i) {
++		tb321fu_brief[53 + i] = 0;
++	}
++	for (unsigned i = 0; i < len; ++i) {
++		uint8_t byte = tb321fu_log_ram[(pos + i) % TB321FU_LOG_CAP];
++		crc = tb321fu_crc_byte(crc, byte);
++		block = tb321fu_crc_byte(block, byte);
++		castagnoli ^= byte;
++		for (unsigned j = 0; j < 8; ++j) {
++			castagnoli = (castagnoli >> 1) ^ (0x82f63b78u & (0u - (castagnoli & 1)));
++		}
++		if ((i & 4095u) == 4095u || i + 1 == len) {
++			tb321fu_brief[53 + i / 4096] = ~block;
++			block = ~0u;
++		}
++	}
++	tb321fu_brief[61] = ~castagnoli;
++	tb321fu_brief[62] = ~crc;
++	crc = ~0u;
++	for (unsigned i = 0; i < 252; ++i) {
++		crc = tb321fu_crc_byte(crc, ((const uint8_t *)tb321fu_brief)[i]);
++	}
++	tb321fu_brief[63] = ~crc;
++	volatile uint32_t *dst = (volatile uint32_t *)(zone + 27u * TB321FU_FRAME_SIZE);
++	for (unsigned i = 0; i < 512; ++i) {
++		const uint32_t mask = (i & 1) ? ~0u : 0u;
++		for (unsigned j = 0; j < 64; ++j) {
++			dst[i * 64 + ((j + i * 13) & 63)] = tb321fu_brief[j] ^ mask;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	for (uintptr_t p = (uintptr_t)dst & ~(uintptr_t)63; p < (uintptr_t)dst + 4u * TB321FU_FRAME_SIZE; p += 64) {
++		__asm__ volatile ("dc civac, %0" :: "r"(p) : "memory");
++	}
++	__asm__ volatile ("dsb sy\nisb" ::: "memory");
++}
++
+ void
+ tb321fu_warm_reset(void)
+ {
+@@ -226,7 +302,8 @@
+ 	uint32_t total = __atomic_load_n(&tb321fu_ramoops_pos, __ATOMIC_ACQUIRE);
+ 	tb321fu_stamp_zone(tb321fu_ramoops_con_hdr, tb321fu_ramoops_con_buf, total);
+ 	tb321fu_stamp_zone(tb321fu_ramoops_pmsg_hdr, tb321fu_ramoops_pmsg_buf, total);
+-	/* Fast PSCI SYSTEM_RESET back to stock Android (~21s); 31-copy ECC recovers 100% bit-perfect text */
++	tb321fu_stamp_brief(total, tb321fu_ramoops_pmsg_buf);
++	tb321fu_stamp_brief(total, tb321fu_ramoops_con_buf);
+ 	(void)tb321fu_smc3(0x84000009ULL, 0ULL, 0ULL);
+ 	for (;;) { __asm__ volatile ("wfi"); }
+ }

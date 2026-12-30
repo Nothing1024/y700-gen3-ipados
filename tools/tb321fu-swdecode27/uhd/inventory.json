@@ -1,0 +1,269 @@
+{
+  "width": 3840,
+  "height": 2160,
+  "count": 4,
+  "qp": 33,
+  "sourceI420Sha256": "4a50eeee1fc18f8c313bde5d8b6ccefb1204f0570d83a1e09af8b379a66a0874",
+  "clips": [
+    {
+      "track": {
+        "codec_name": "h264",
+        "codec_type": "video",
+        "codec_tag_string": "avc1",
+        "profile": "High",
+        "level": 51,
+        "width": 3840,
+        "height": 2160,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "field_order": "progressive",
+        "color_primaries": "bt709",
+        "color_transfer": "bt709",
+        "color_space": "bt709",
+        "has_b_frames": 0,
+        "time_base": "1/30000",
+        "nb_frames": "4",
+        "start_pts": 0,
+        "duration_ts": 4000,
+        "avg_frame_rate": "30/1",
+        "r_frame_rate": "30/1"
+      },
+      "types": "IPPP",
+      "pts": [
+        0,
+        1000,
+        2000,
+        3000
+      ],
+      "dts": [
+        0,
+        1000,
+        2000,
+        3000
+      ],
+      "duration": [
+        1000,
+        1000,
+        1000,
+        1000
+      ],
+      "mp4Positions": [
+        844,
+        10738,
+        17268,
+        24084,
+        29650
+      ],
+      "mp4Bytes": 29650,
+      "payloadBytes": 28806,
+      "parameterOffsetsLengths": [
+        [
+          559,
+          28
+        ],
+        [
+          590,
+          6
+        ]
+      ],
+      "parameterPrefixBytes": 42,
+      "annexOffsets": [
+        0,
+        9894,
+        16424,
+        23240,
+        28806
+      ],
+      "annexBytes": 28806,
+      "annexSha256": "08e112ed07cfb0162978c31d1ae4e66576a3d5104ecfdd79d169eabf018c124e",
+      "maxSampleBytes": 9894,
+      "maxAccessUnitBytes": 9894,
+      "firstAccessUnitSha256": "f23707ca63913e2ab5559205fc64634d064ddc9132e77b18e583a6fc0d7ee5a7",
+      "codec": 264,
+      "file": "tb321fu-av27-264-4eb4be20ff5fb72c.mp4",
+      "mp4Sha256": "4eb4be20ff5fb72c35a20fed5c2e96cd876f7a5f1cfa06a1739b5a8af0ff8db4",
+      "nv12BytesPerFrame": 12441600,
+      "rgbaBytesPerFrame": 33177600,
+      "nv12Sha256": [
+        "1118df0ea430a478171829577141f59403f83c126b7681632302833fa0c74673",
+        "ae159ca00a40843010f258a8bb61cf571f39c01e81763e94d472cb1a06b0dbee",
+        "0499f7cdfb292bdeb01fc7f6fd49408d62f03d0009cdd1e7c240108d1c72e2cc",
+        "56e29c27cfc0f11de60920da98a9576eea9ddf07f183a283b72931b6ec01ef28"
+      ],
+      "first": {
+        "pulseIndex": 0,
+        "gray": 0,
+        "luma": [
+          16,
+          48,
+          96,
+          104,
+          160,
+          235,
+          122,
+          122,
+          122,
+          122
+        ],
+        "chroma": [
+          [
+            71,
+            127
+          ],
+          [
+            185,
+            128
+          ],
+          [
+            129,
+            71
+          ],
+          [
+            127,
+            184
+          ]
+        ],
+        "lastLuma": [
+          221,
+          34
+        ],
+        "yCRC32": 4280788745,
+        "uvCRC32": 3337740943,
+        "nv12CRC32": 1192538461,
+        "rgbaCRC32": 2646508790
+      }
+    },
+    {
+      "track": {
+        "codec_name": "hevc",
+        "codec_type": "video",
+        "codec_tag_string": "hvc1",
+        "profile": "Main",
+        "level": 150,
+        "width": 3840,
+        "height": 2160,
+        "pix_fmt": "yuv420p",
+        "color_range": "tv",
+        "field_order": "progressive",
+        "color_primaries": "bt709",
+        "color_transfer": "bt709",
+        "color_space": "bt709",
+        "has_b_frames": 0,
+        "time_base": "1/30000",
+        "nb_frames": "4",
+        "start_pts": 0,
+        "duration_ts": 4000,
+        "avg_frame_rate": "30/1",
+        "r_frame_rate": "30/1"
+      },
+      "types": "IPPP",
+      "pts": [
+        0,
+        1000,
+        2000,
+        3000
+      ],
+      "dts": [
+        0,
+        1000,
+        2000,
+        3000
+      ],
+      "duration": [
+        1000,
+        1000,
+        1000,
+        1000
+      ],
+      "mp4Positions": [
+        914,
+        16454,
+        23602,
+        31471,
+        37728
+      ],
+      "mp4Bytes": 37728,
+      "payloadBytes": 36814,
+      "parameterOffsetsLengths": [
+        [
+          575,
+          24
+        ],
+        [
+          604,
+          45
+        ],
+        [
+          654,
+          6
+        ]
+      ],
+      "parameterPrefixBytes": 87,
+      "annexOffsets": [
+        0,
+        15627,
+        22775,
+        30644,
+        36901
+      ],
+      "annexBytes": 36901,
+      "annexSha256": "35dde967db7d662b938341959c50522fc3e5b99f29693e313f4669aa4dba0fe4",
+      "maxSampleBytes": 15540,
+      "maxAccessUnitBytes": 15627,
+      "firstAccessUnitSha256": "bbea08b1d8f936c97209827311e69df7aa633202425285e7d5c6d9a068623f69",
+      "codec": 265,
+      "file": "tb321fu-av27-265-49c2ef541cae1949.mp4",
+      "mp4Sha256": "49c2ef541cae194909a4e052f263b51ea66d8e4dedb595784aa117a0dc67b8a8",
+      "nv12BytesPerFrame": 12441600,
+      "rgbaBytesPerFrame": 33177600,
+      "nv12Sha256": [
+        "163c5319ed34bcd36566dba21923d7b0dc614c75783dac2072279637554c39a4",
+        "ba349f7a0bffc319841dcb1d4b6cb5027a26495d5af17da80b28755fb777850f",
+        "050e7f37d52d71294967547baf3fb3c5a043871360d436be9d9995fd1bbe9a07",
+        "dbd7a56c7443f260e460086a9d5207681a01925a3fff791d9dbb17757d62f4f6"
+      ],
+      "first": {
+        "pulseIndex": 0,
+        "gray": 0,
+        "luma": [
+          16,
+          48,
+          96,
+          104,
+          160,
+          235,
+          122,
+          122,
+          122,
+          122
+        ],
+        "chroma": [
+          [
+            72,
+            128
+          ],
+          [
+            184,
+            128
+          ],
+          [
+            128,
+            72
+          ],
+          [
+            128,
+            184
+          ]
+        ],
+        "lastLuma": [
+          221,
+          33
+        ],
+        "yCRC32": 2051216740,
+        "uvCRC32": 1525150715,
+        "nv12CRC32": 3150646800,
+        "rgbaCRC32": 1615660370
+      }
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -339,6 +339,8 @@
+ extern "C" bool tb321fu_scan_release(unsigned);
+ extern "C" void tb321fu_scan_flip(uint32_t,uint32_t);
+ extern "C" uint32_t tb321fu_scan_pending(bool);
++extern "C" void tb321fu_frame_wait(unsigned);
++extern "C" void tb321fu_frame_wake(bool);
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -972,6 +974,7 @@
+                 native_legacy_direct[10]=native_legacy_direct[10]+us;
+                 if(us>native_legacy_direct[11])native_legacy_direct[11]=us;
+                 if(us>=8000)native_legacy_direct[13]=native_legacy_direct[13]+1;
++                tb321fu_frame_wait(us);
+             }
+             if(e1HaveSurf) {
+                 uint16_t f=e1Flags;
+@@ -1029,6 +1032,7 @@
+     static void fenceFired(OSObject *owner,IOTimerEventSource *) {static_cast<NativeLegacyDisplay *>(owner)->fenceTick(false);}
+     void fenceTick(bool fromIrq=false) {
+         if(!fenceFor && !stagedRequest && !transferred)return;
++        if(fenceFor && (fromIrq || fenceWatchArmed))tb321fu_frame_wake(fromIrq);
+         if(fromIrq) {
+             if(fenceTimer)fenceTimer->cancelTimeout();
+             fenceWatchArmed=false;

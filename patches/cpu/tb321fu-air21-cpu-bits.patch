@@ -1,0 +1,23 @@
+--- a/src/air/air_bitcode.c
++++ b/src/air/air_bitcode.c
+@@ -49,6 +49,20 @@
+       return 0;
+    }
+ 
++#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
++   /* All bit offsets 0..7 fit a 57-bit field in one word. Only load a
++    * complete word inside the source span. A short tail or wider field
++    * still uses the original byte reader below. */
++   const uint64_t source_byte = bs->pos >> 3;
++   if (width <= 57 && source_byte + 8 <= (bs->size_bits >> 3)) {
++      uint64_t bits;
++      memcpy(&bits, bs->data + source_byte, sizeof(bits));
++      bits >>= bs->pos & 7;
++      bs->pos += width;
++      return bits & ((UINT64_C(1) << width) - 1);
++   }
++#endif
++
+    uint64_t v = 0;
+    unsigned got = 0;
+    while (got < width) {

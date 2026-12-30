@@ -1,0 +1,435 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# Lenovo Legion Y700 Gen 3 (TB321FU / kirby) — iPadOS 27.0.1 (24A446) Board Configuration
+# STATUS: Experimental Stage Work-in-Progress (NOT daily-driver ready; pure-RAM `fastboot boot` only).
+
+schema_version = 2
+
+[board]
+name = "tb321fu"
+soc = "SM8650"
+soc_source = "sm8650"
+os_profile = "ipados-27.0.1-24A446"
+description = "Lenovo Legion Y700 Gen 3 (2025 / TB321FU / kirby), SM8650P (PineappleP v2), Adreno 750v2 (0x43051401), 16GB RAM, 512GB UFS 4.0 [iPadOS 27.0.1 Experimental WIP]"
+kit = "tb321fu"
+
+[userdata]
+# Host image capacity window (64 GiB baseline = 14.67 GiB SHNGROOT + 48 GiB APFS Data + 1 GiB reserve).
+# On hardware, ShengUfs dynamically latches the GPT partition named "ipados" on LUN 0:
+#   - Dual-boot (Android + iPadOS): sda17 ("ipados", 32..150 GiB, ending at LBA 123365119)
+#   - Tri-boot  (Android + macOS + iPadOS): sda18 ("ipados", 32..150 GiB, contiguous before sda17 "unixnu")
+first_lba = 67266304
+last_lba = 84043519
+lba_bytes = 4096
+
+[components]
+include = [
+  "ArmDTPlatform",
+  "ArmCpu",
+  "XnuPrelink",
+  "DarwinBoot",
+  "ShengUfs",
+  "RamBlock",
+  "GopFramebuffer",
+  "AppleKeyStoreState",
+  "QcomGeniSpi",
+  "VerifiedRoot",
+  "QcaBluetooth",
+  "Ath12kWifi",
+]
+
+[kernel]
+defconfig = "tb321fu_ipados27_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8650.config", "os:configs/ipados.config"]
+# Bypass upstream UTF-8 BOM in sm8650-common series via local soc-series.txt without touching ../refs.
+patch_series = [
+  "arch:patches/xnu/series",
+  "device:patches/xnu-12377/soc-series.txt",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/ipados-series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-tb321fu-source-storage.py",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  "build-tb321fu-adreno750.py",
+  "build-tb321fu-ipados27.py",
+  "build-libpthread-kernel.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+
+[kernel.embedded_components]
+ShengUfs = "build-tb321fu-source-storage.py"
+
+[kernel.prelink]
+tool = "scripts/prelink-tb321fu-ipados27.py"
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+  "com.apple.iokit.IOHIDEventDriver",
+  "com.apple.driver.AppleHIDALSService",
+  "com.apple.driver.AppleUSBAudio",
+  "com.apple.iokit.IOUSBDeviceFamily",
+  "com.apple.driver.AppleUSBXDCI",
+  "com.apple.driver.AppleUSBDeviceMux",
+  "com.apple.iokit.IOUSBHostFamily",
+  "com.apple.driver.usb.AppleUSBXHCI",
+  "com.apple.driver.usb.AppleUSBHub",
+  "com.apple.driver.usb.AppleUSBHostCompositeDevice",
+  "com.apple.driver.usb.IOUSBHostHIDDevice",
+  "com.apple.iokit.IOUSBMassStorageDriver",
+  "com.apple.iokit.IOSCSIArchitectureModelFamily",
+  "com.apple.iokit.IOSCSIBlockCommandsDevice",
+  "!com.apple.driver.AppleOnboardSerial",
+  "!com.apple.driver.AppleSMC",
+]
+
+[device_tree]
+source = "device:dts/tb321fu.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+# Verified on live TB321FU:
+#   ABL kernel PA: 0xA8000000, ABL FDT PA: 0xB7408000 (0xFA000),
+#   UEFI_FD: 0xA7100000 (3 MiB), UEFI_Stack: 0xA760D000 (256 KiB),
+#   Display_Reserved: 0xD5100000 (0x2B00000, 1600x2560 BGRA32).
+config = "tb321fu"
+dsc = "Platforms/Lenovo/tb321fuPkg/tb321fu.dsc"
+fd = "Build/tb321fuPkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+packages = [
+  "{uefi}",
+  "{uefi}/Platforms/Lenovo",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+]
+patches = [
+  "Resources/MuPatches/AsmMacroLib.patch",
+  "Resources/MuPatches/Auth-Service.patch",
+  "Resources/MuPatches/Boot-Manager.patch",
+  "Resources/MuPatches/Gic-Spurious.patch",
+  "Resources/MuPatches/Timer.patch",
+  "Resources/MuPatches/Usb-Bus.patch",
+]
+
+[firmware.defines]
+ENABLE_SECUREBOOT = "0"
+TB321FU_BOOT_GUARD = "1"
+FD_BASE = "0xA7100000"
+FD_SIZE = "0x300000"
+FD_BLOCKS = "0x300"
+
+[bootimg]
+template = false
+max_image_bytes = 204480512
+dtb_node = [
+  { path = "/reserved-memory/splash_region", props = [
+    { name = "label", type = "s", value = "cont_splash_region" },
+    { name = "reg", type = "x", value = ["0x0", "0xd5100000", "0x0", "0x2b00000"] }
+  ] }
+]
+
+[bootimg.image]
+header_version = 4
+pagesize = 4096
+kernel_compression = "gzip"
+
+[payload]
+volume = "TB321FUESP"
+size_mib = 224
+loader = "firmware"
+title = "TB321FU iPadOS 27.0.1 (24A446 Experimental)"
+timeout = 1
+dram_size = "0x80000000"
+root_policies = "{tree}/build/tb321fu-source-storage/root-policies.bin"
+skip_setup_tool = "scripts/seed-data-skip-setup.py"
+skip_setup_args = ["--no-auto-dim"]
+panic_screen = false
+kernel_args = [
+  "vm_compression_limit=262144",
+  "kt_fixed_zones=120",
+  "-no_slto_panic",
+  "use_contiguous_hint=0",
+  "native-source-storage=1",
+  "native-ufs-root=1",
+  "native-ufs-zerocopy=0",
+  "native-vroot-cache=64",
+  "ca-triple-buffer=1",
+  "aks=1",
+  "aks-sls=3",
+  "touch=4",
+  "touch-hid=1",
+  "touch-split=1",
+  "nt01-auto-swipe=0",
+  "buttons=1",
+  "smp=1",
+  "armcpu-spi-ipi=1",
+  "armcpu-self-ipi=1",
+  "data-persist=2",
+  "backlight=1",
+  "no-lc=1",
+  "vsync=120",
+  "vsync-fixed=1",
+  "dpu-scanout=2",
+  "nt01-dpu-irq=1",
+  "usb=1",
+  "gpu-power=9",
+  "gpu-metal=1",
+  "fb-gpu=1",
+  "fb-bgra=1",
+  "gpu-addon=1",
+  "nt01-gx-lvl=12",
+  "nt01-gpu-llcc=1",
+  "nt01-gpu-dcvs=1",
+  "disable-watchdogd=1",
+  "lite=1",
+  "appsync=1",
+  "ramoops=0xa2000000",
+  "tb321fu-wdt-pet=1",
+  "autoreset=180",
+  "ramoops_reset=1",
+]
+
+[payload.adt]
+chip_id = "8142"
+# 12.00 GiB contiguous high-DRAM bootstrap window (0x8c007c000..0xbc007c000 = 0x300000000).
+owned_memory_size = "0x300000000"
+packed_data_ramdisk = true
+persistent_data = true
+root_match_volume_uuid = "2F8E6EED-68D5-4261-B8A3-12571BAA2DD4"
+unique_chip_id = "required"
+loader_inputs = true
+
+[payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "ios27"
+build = "24A446"
+gpu_backend = "native"
+data_gib = 48
+skip_setup = true
+appsync = true
+apple_auth_compat = true
+wallpapers = ["ipados27", "ipados27-floating"]
+audio_target = "arm64e-apple-ios27.0"
+audio_system_plugins = ["BTAudioHALPlugin.driver"]
+wifi_target = "ios27"
+wifi_launchd_cache = true
+wifi_bin_prefix = "wifi-bin"
+bluetooth_target = "ios27"
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
+FORCE_SOFTWARE_RENDERER = "0"
+CI_ENABLE_METAL_GPU = "0"
+
+[adt.root.string]
+model = "iPad17,3"
+target-type = "J820"
+compatible = "J820AP"
+
+[adt.product.string]
+model = "J820AP"
+artwork-display-gamut = "sRGB"
+
+[adt.product.u32]
+thin-bezel = 1
+
+[adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 32768
+
+[adt.chosen.u32]
+kernel-ctrr-to-be-enabled = 0
+
+[adt.buttons.string]
+compatible = "buttons"
+device_type = "buttons"
+
+[adt.buttons.strings]
+button-names = ["hold", "voldown", "volup"]
+
+[adt.buttons.u32]
+home-button-type = 2
+
+[package]
+unixnu = "../refs/UniXNU"
+
+[package.defconfig]
+"ipados-27.0.1-24A446" = "tb321fu_ipados27_defconfig"
+
+# Explicit profile override mirror so both `./unixnu ...` and `./unixnu ... --os ipados-27` resolve identically.
+[os_overrides."ipados-27.0.1-24A446".userdata]
+first_lba = 67266304
+last_lba = 84043519
+lba_bytes = 4096
+
+[os_overrides."ipados-27.0.1-24A446".kernel]
+defconfig = "tb321fu_ipados27_defconfig"
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8650.config", "os:configs/ipados.config"]
+patch_series = [
+  "arch:patches/xnu/series",
+  "device:patches/xnu-12377/soc-series.txt",
+  "os:patches/xnu/series",
+  "device:patches/xnu-12377/ipados-series",
+]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-tb321fu-source-storage.py",
+  "component:RamBlock",
+  "component:AppleKeyStoreState",
+  "build-tb321fu-adreno750.py",
+  "build-tb321fu-ipados27.py",
+  "build-libpthread-kernel.py",
+  "build-fileset-release-reference.py --tree . --lto",
+]
+embedded_components = { ShengUfs = "build-tb321fu-source-storage.py" }
+
+[os_overrides."ipados-27.0.1-24A446".kernel.prelink]
+tool = "scripts/prelink-tb321fu-ipados27.py"
+roots = [
+  "com.apple.AppleFSCompression.AppleFSCompressionTypeZlib",
+  "com.apple.driver.AppleARMPlatform",
+  "com.apple.driver.AppleARMWatchdogTimer",
+  "com.apple.driver.AppleAudioClockLibs",
+  "com.apple.driver.AppleEffaceableStorage",
+  "com.apple.driver.AppleIISController",
+  "com.apple.driver.AppleM2ScalerCSCDriver",
+  "com.apple.driver.AppleMobileFileIntegrity",
+  "com.apple.driver.ApplePMGR",
+  "com.apple.driver.IODARTFamily",
+  "com.apple.filesystems.apfs",
+  "com.apple.iokit.CoreAnalyticsFamily",
+  "com.apple.iokit.IOAVFamily",
+  "com.apple.iokit.IOAudio2Family",
+  "com.apple.iokit.IOCECFamily",
+  "com.apple.iokit.IOCryptoAcceleratorFamily",
+  "com.apple.iokit.IOGPUFamily",
+  "com.apple.iokit.IOHDCPFamily",
+  "com.apple.iokit.IOMobileGraphicsFamily",
+  "com.apple.iokit.IOReportFamily",
+  "com.apple.iokit.IOSlowAdaptiveClockingFamily",
+  "com.apple.iokit.IOStorageFamily",
+  "com.apple.iokit.IOSurface",
+  "com.apple.kec.Libm",
+  "com.apple.kec.corecrypto",
+  "com.apple.kext.AppleMatch",
+  "com.apple.kext.CoreTrust",
+  "com.apple.security.AppleImage4",
+  "com.apple.security.sandbox",
+  "com.apple.iokit.IOHIDFamily",
+  "com.apple.iokit.IOHIDEventDriver",
+  "com.apple.driver.AppleHIDALSService",
+  "com.apple.driver.AppleUSBAudio",
+  "com.apple.iokit.IOUSBDeviceFamily",
+  "com.apple.driver.AppleUSBXDCI",
+  "com.apple.driver.AppleUSBDeviceMux",
+  "com.apple.iokit.IOUSBHostFamily",
+  "com.apple.driver.usb.AppleUSBXHCI",
+  "com.apple.driver.usb.AppleUSBHub",
+  "com.apple.driver.usb.AppleUSBHostCompositeDevice",
+  "com.apple.driver.usb.IOUSBHostHIDDevice",
+  "com.apple.iokit.IOUSBMassStorageDriver",
+  "com.apple.iokit.IOSCSIArchitectureModelFamily",
+  "com.apple.iokit.IOSCSIBlockCommandsDevice",
+  "!com.apple.driver.AppleOnboardSerial",
+  "!com.apple.driver.AppleSMC",
+]
+
+[os_overrides."ipados-27.0.1-24A446".components]
+include = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "QcomGeniSpi", "VerifiedRoot", "QcaBluetooth", "Ath12kWifi"]
+
+[os_overrides."ipados-27.0.1-24A446".payload]
+title = "TB321FU iPadOS 27.0.1 (24A446 Experimental)"
+timeout = 1
+size_mib = 224
+root_policies = "{tree}/build/tb321fu-source-storage/root-policies.bin"
+skip_setup_tool = "scripts/seed-data-skip-setup.py"
+skip_setup_args = ["--no-auto-dim"]
+kernel_args = ["vm_compression_limit=262144", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0", "native-source-storage=1", "native-ufs-root=1", "native-ufs-zerocopy=0", "native-vroot-cache=64", "ca-triple-buffer=1", "aks=1", "aks-sls=3", "touch=4", "touch-hid=1", "touch-split=1", "nt01-auto-swipe=0", "buttons=1", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "backlight=1", "no-lc=1", "vsync=120", "vsync-fixed=1", "dpu-scanout=2", "nt01-dpu-irq=1", "usb=1", "gpu-power=9", "gpu-metal=1", "fb-gpu=1", "fb-bgra=1", "gpu-addon=1", "nt01-gx-lvl=12", "nt01-gpu-llcc=1", "nt01-gpu-dcvs=1", "disable-watchdogd=1", "lite=1", "appsync=1", "ramoops=0xa2000000", "tb321fu-wdt-pet=1", "autoreset=180", "ramoops_reset=1"]
+
+[os_overrides."ipados-27.0.1-24A446".payload.adt]
+chip_id = "8142"
+owned_memory_size = "0x300000000"
+packed_data_ramdisk = true
+persistent_data = true
+root_match_volume_uuid = "2F8E6EED-68D5-4261-B8A3-12571BAA2DD4"
+loader_inputs = true
+
+[os_overrides."ipados-27.0.1-24A446".adt.root.string]
+model = "iPad17,3"
+target-type = "J820"
+compatible = "J820AP"
+
+[os_overrides."ipados-27.0.1-24A446".adt.product.string]
+model = "J820AP"
+artwork-display-gamut = "sRGB"
+
+[os_overrides."ipados-27.0.1-24A446".adt.defaults.u32]
+sleep-disabled = 1
+vmm-present = 1
+"kern.maxvnodes" = 32768
+
+[os_overrides."ipados-27.0.1-24A446".bootimg]
+template = false
+max_image_bytes = 204480512
+
+[os_overrides."ipados-27.0.1-24A446".payload.runtime]
+tool = "scripts/build-boot-runtime.py"
+target = "ios27"
+build = "24A446"
+gpu_backend = "native"
+data_gib = 48
+skip_setup = true
+appsync = true
+apple_auth_compat = true
+wallpapers = ["ipados27", "ipados27-floating"]
+audio_target = "arm64e-apple-ios27.0"
+audio_system_plugins = ["BTAudioHALPlugin.driver"]
+wifi_target = "ios27"
+wifi_launchd_cache = true
+wifi_bin_prefix = "wifi-bin"
+bluetooth_target = "ios27"
+trust_components = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
+
+[os_overrides."ipados-27.0.1-24A446".payload.runtime.launchd_job_environment."com.apple.iconservices.iconservicesagent"]
+FORCE_SOFTWARE_RENDERER = "0"
+CI_ENABLE_METAL_GPU = "0"

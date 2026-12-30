@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; script-src 'sha256-@@SCRIPT_HASH@@'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地静音片段</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: #162333;
+  --muted: #47596c;
+  --line: #d6dfe5;
+  --action: #00675d;
+  --on-action: #fff;
+  --paper: #fff;
+  font-family: -apple-system, sans-serif;
+  font: -apple-system-body;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #f1f5fb;
+    --muted: #b5c5d3;
+    --line: #34404f;
+    --action: #83e1cc;
+    --on-action: #052823;
+    --paper: #10161e;
+  }
+}
+body { margin: 0; color: var(--ink); background: var(--paper); line-height: 1.5; overflow-wrap: anywhere; }
+main { max-width: 64rem; margin: auto; padding: clamp(8px, 2vw, 22px); }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .65rem; }
+h1 { margin: 0; font-size: 1.2rem; line-height: 1.25; }
+small { display: block; font-size: .8rem; font-weight: 400; color: var(--muted); }
+button {
+  min-height: 44px; padding: .55rem 1.1rem; border: 0; border-radius: .75rem;
+  font: inherit; font-weight: 600; background: var(--action); color: var(--on-action);
+}
+button:disabled { color: var(--muted); background: var(--paper); box-shadow: inset 0 0 0 1px var(--line); }
+button:focus-visible { outline: 3px solid var(--action); outline-offset: 3px; }
+figure {
+  position: relative; width: min(100%, max(9rem, calc(156vh - 8rem))); aspect-ratio: 16 / 9;
+  margin: .65rem auto; background: #111923; color: #cad5df;
+}
+video, #cover { position: absolute; inset: 0; width: 100%; height: 100%; }
+video { display: block; object-fit: contain; pointer-events: none; }
+#cover:not([hidden]) { display: grid; place-items: center; background: #111923; }
+p { margin: .6rem 0; }
+#status { font-weight: 600; }
+dl { margin: 0; display: grid; gap: 0 1.2rem; grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); }
+dl div { padding: .6rem 0; border-top: 1px solid var(--line); }
+dt, .note { color: var(--muted); font-size: .88rem; }
+dd { margin: .1rem 0 0; font-variant-numeric: tabular-nums; font-size: 1.12rem; font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>@@CODEC@@<small>1080p · 1 秒 · 静音</small></h1>
+    <button type="button" id="play" disabled>播放一次</button>
+  </header>
+  <figure>
+    <video id="clip" aria-label="本地静音片段" playsinline muted preload="none"
+           disablepictureinpicture disableremoteplayback x-webkit-airplay="deny"></video>
+    <span id="cover">等待播放</span>
+  </figure>
+  <p id="status" role="status">点按播放后请观察画面，6 秒内自动停止。</p>
+  <dl>
+    <div><dt>本地片源</dt><dd id="source">未绑定</dd></div>
+    <div><dt>首次 playing 事件</dt><dd id="playing">—</dd></div>
+    <div><dt>首次视频帧回调</dt><dd id="first">—</dd></div>
+    <div><dt>视频帧回调次数</dt><dd id="count">—</dd></div>
+    <div><dt>停止前媒体时钟</dt><dd id="clock">—</dd></div>
+    <div><dt>接口总帧数 / 丢弃数</dt><dd id="quality">—</dd></div>
+  </dl>
+  <p class="note">两个首次用时从点按处理开始，包含片源准备和回调等待。帧回调次数可能少于 30，不能据此计算掉帧。</p>
+  <p class="note">总帧数和丢弃数取自 WebKit 的播放质量接口。缺测表示没有可用读数。片源绑定和网页事件都不能证明屏幕可见或硬件解码。</p>
+</main>
+<script>
+(() => {
+  'use strict';
+  const byId = id => document.getElementById(id);
+  const video = byId('clip');
+  const button = byId('play');
+  const cover = byId('cover');
+  const status = byId('status');
+  const limit = 6000;
+  const subscriptions = [];
+  let start = null, stopped = false, timer = null, url = null;
+  let assigned = false, metadata = false, playing = null;
+  let ticket = null, first = null, count = 0, observing = false;
+
+  function listen(target, event, fn) {
+    target.addEventListener(event, fn);
+    subscriptions.push(() => target.removeEventListener(event, fn));
+  }
+
+  function quality() {
+    if (!metadata) return '缺测';
+    try {
+      if (typeof video.getVideoPlaybackQuality !== 'function') return '缺测';
+      const {totalVideoFrames: total, droppedVideoFrames: dropped} = video.getVideoPlaybackQuality();
+      if (Number.isSafeInteger(total) && Number.isSafeInteger(dropped) &&
+          total >= dropped && dropped >= 0) return total + ' / ' + dropped;
+    } catch (_) {}
+    return '缺测';
+  }
+
+  function stop(reason) {
+    if (stopped) return;
+    stopped = true;
+    button.disabled = true;
+    if (timer !== null) clearTimeout(timer);
+    subscriptions.forEach(cancel => cancel());
+    if (ticket !== null) {
+      try { video.cancelVideoFrameCallback(ticket); } catch (_) {}
+    }
+    const frames = quality();
+    let clock = '缺测';
+    if (metadata) {
+      try {
+        const value = video.currentTime;
+        if (Number.isFinite(value) && value >= 0) clock = value.toFixed(3) + ' s';
+      } catch (_) {}
+    }
+    try { video.pause(); } catch (_) {}
+    video.removeAttribute('src');
+    try { video.load(); } catch (_) {}
+    if (url !== null) URL.revokeObjectURL(url);
+    url = null;
+    const delay = value => value === null ? '未收到' : value.toFixed(1) + ' ms';
+    byId('source').textContent = metadata ? '已读元数据' : assigned ? '曾绑定' : '未绑定';
+    byId('playing').textContent = delay(playing);
+    byId('first').textContent = observing || first !== null ? delay(first) : '缺测';
+    byId('count').textContent = observing ? String(count) : '缺测';
+    byId('clock').textContent = clock;
+    byId('quality').textContent = frames;
+    status.textContent = reason;
+    cover.textContent = '已停止';
+    cover.hidden = false;
+  }
+
+  function leave() { stop('页面离开前台，已停止。'); }
+
+  function active() {
+    if (stopped || start === null) return false;
+    if (document.visibilityState !== 'visible') leave();
+    else if (performance.now() - start >= limit) stop('已达 6 秒时限。');
+    return !stopped;
+  }
+
+  function requestFrame() {
+    if (typeof video.requestVideoFrameCallback !== 'function' ||
+        typeof video.cancelVideoFrameCallback !== 'function') return;
+    try {
+      ticket = video.requestVideoFrameCallback(() => {
+        ticket = null;
+        if (!active()) return;
+        if (first === null) first = performance.now() - start;
+        count += 1;
+        requestFrame();
+      });
+      observing = true;
+    } catch (_) { observing = false; }
+  }
+
+  function playOnce(event) {
+    if (event.isTrusted !== true || stopped || start !== null) return;
+    start = performance.now();
+    button.disabled = true;
+    timer = setTimeout(() => stop('已达 6 秒时限。'), limit);
+    if (!active()) return;
+    status.textContent = '正在准备本地片段…';
+    try {
+      video.defaultMuted = true;
+      video.muted = true;
+      try { video.volume = 0; } catch (_) {}
+      if (!video.muted) return stop('无法确认静音，已停止。');
+      const bytes = Uint8Array.from(atob('@@B64@@'), c => c.charCodeAt(0));
+      if (!active()) return;
+      url = URL.createObjectURL(new Blob([bytes], {type: 'video/mp4'}));
+      video.src = url;
+      assigned = true;
+      if (!active()) return;
+      cover.hidden = true;
+      requestFrame();
+      const attempt = video.play();
+      if (attempt) attempt.catch(() => stop('播放请求未完成。'));
+    } catch (_) { stop('片源准备或播放请求失败。'); }
+  }
+
+  listen(window, 'pagehide', leave);
+  listen(window, 'blur', leave);
+  listen(document, 'visibilitychange', () => {
+    if (document.visibilityState !== 'visible') leave();
+  });
+  listen(video, 'loadedmetadata', () => {
+    if (active()) metadata = true;
+  });
+  listen(video, 'playing', () => {
+    if (!active() || playing !== null) return;
+    playing = performance.now() - start;
+    status.textContent = '已收到 playing 事件，请观察画面。';
+  });
+  listen(video, 'ended', () => { if (active()) stop('已收到结束事件。'); });
+  listen(video, 'pause', () => {
+    if (active() && !video.ended) stop('播放提前暂停。');
+  });
+  listen(video, 'volumechange', () => {
+    if (!video.muted) stop('静音状态改变，已停止。');
+  });
+  listen(video, 'webkitcurrentplaybacktargetiswirelesschanged', () => {
+    if (video.webkitCurrentPlaybackTargetIsWireless) stop('播放目标改变，已停止。');
+  });
+  listen(video, 'error', () => {
+    const code = video.error && video.error.code;
+    const labels = ['媒体错误', '媒体中止', '片源加载失败', '媒体解码失败', '片源不可用'];
+    stop(Number.isInteger(code) && code >= 1 && code <= 4 ? labels[code] + '（' + code + '）。' : labels[0] + '。');
+  });
+  const issues = {
+    abort: '加载中止', stalled: '加载停滞', seeking: '播放位置改变',
+    webkitbeginfullscreen: '离开内嵌播放', enterpictureinpicture: '进入画中画'
+  };
+  Object.entries(issues).forEach(([name, issue]) => {
+    listen(video, name, () => stop(issue + '，已停止。'));
+  });
+  listen(button, 'click', playOnce);
+  button.disabled = false;
+})();
+</script>
+</body>
+</html>

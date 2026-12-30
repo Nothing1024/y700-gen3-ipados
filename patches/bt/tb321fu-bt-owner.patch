@@ -1,0 +1,168 @@
+diff --git a/package/Tb321fuRadioRead.cpp b/package/Tb321fuRadioRead.cpp
+--- a/package/Tb321fuRadioRead.cpp
++++ b/package/Tb321fuRadioRead.cpp
+@@ -22,6 +22,9 @@
+ #endif
+ extern "C" int tb321fu_wcn_query(void);
+ namespace {
++#if TB321FU_BT_OWNER
++#include "Tb321fuBtOwner.h"
++#endif
+ struct Page {
+     OSSharedPtr<IOMemoryMap> map;
+     const volatile uint32_t *base=nullptr;
+@@ -211,6 +214,9 @@
+ #else
+ static constexpr unsigned lastWirelessSample=40;
+ #endif
++#if TB321FU_BT_OWNER
++#include "Tb321fuBtOwner.inc"
++#endif
+ extern "C" void tb321fu_wcn_sample(unsigned seconds,unsigned elapsed) {
+ #if TB321FU_WLFW_LATE
+     if(seconds!=95 || (elapsed==lastWirelessSample &&
+@@ -223,7 +229,14 @@
+     if(!PE_parse_boot_argn("tb-wcn",&mode,sizeof mode)||(mode<1 || mode>24)||seconds<60||seconds>120||
+        (elapsed!=20 && elapsed!=35 && elapsed!=lastWirelessSample))return;
+     auto &s=snapshots[elapsed==lastWirelessSample?1:0];
++#if TB321FU_BT_OWNER
++    const int before=elapsed==lastWirelessSample?__atomic_load_n(&queryResult,__ATOMIC_ACQUIRE):0;
++#endif
+     if(elapsed!=35)s.stage=s.read();
++#if TB321FU_BT_OWNER
++    if(elapsed==lastWirelessSample)
++        observeClosedBt(mode,before,__atomic_load_n(&queryResult,__ATOMIC_ACQUIRE),s);
++#endif
+ #if TB321FU_BT_PASSIVE
+     if(elapsed==lastWirelessSample)btPassiveSample(seconds,elapsed,s);
+ #endif
+@@ -336,7 +349,12 @@
+         (unsigned long long)wcnStartCheck.first,(unsigned long long)wcnStartCheck.second,wcnStartCheck.when);
+ #endif
+ #if defined(TB321FU_BT_POWER) && TB321FU_BT_POWER>=6
++#if TB321FU_BT_OWNER
++    btOwner.retire();
++    if(result && result!=-12)btClockReport();
++#else
+     if(result)btClockReport();
++#endif
+ #if TB321FU_BT_PASSIVE
+     if(result==1)btPassiveReport();
+ #endif
+diff --git a/package/Tb321fuBtOwner.h b/package/Tb321fuBtOwner.h
+new file mode 100644
+--- /dev/null
++++ b/package/Tb321fuBtOwner.h
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Project-internal, synchronous consumption of an already closed visit.
++// No service registration, device, command, timer, or shared payload slot.
++#pragma once
++#if TB321FU_BT_OWNER!=1 || TB321FU_BT_CAPS!=1 || TB321FU_BT_POWER!=11 || \
++    TB321FU_WCN_POWER!=3 || TB321FU_BT_LE!=1 || TB321FU_BT_POST!=1 || \
++    defined(TB321FU_BT) || defined(TB321FU_LPASS) || TB321FU_BT_INFO || \
++    TB321FU_BT_FAST || TB321FU_BT_LIMITS || TB321FU_BT_IBS || TB321FU_BT_H4 || \
++    TB321FU_BT_PASSIVE || TB321FU_BT_PROVIDER || TB321FU_BT_ROUTE || \
++    TB321FU_BT_TIMING || TB321FU_WLFW_LATE
++#error Owner observation requires the isolated completed local capability profile
++#endif
++#include "Tb321fuLocalHci.h"
++namespace tb_bt_owner {
++using View=tb_local_hci::Capabilities;
++struct Summary {
++    uint64_t bytes=0;
++    unsigned pools=0,slots=0,common=0;
++};
++inline Summary capacity(const View &v){
++    if(v.readMask!=31 || v.commandBits<4 || v.commandBits>512 ||
++       !v.featureBits || v.featureBits>64 || !v.leFeatureBits || v.leFeatureBits>64 ||
++       !v.aclBytes || v.aclBytes>65535 || !v.aclPackets || v.aclPackets>65535)return {};
++    if(v.shared){
++        if(v.leBytes!=v.aclBytes || v.lePackets!=v.aclPackets)return {};
++        return {uint64_t(v.aclBytes)*v.aclPackets,1,v.aclPackets,v.aclBytes};
++    }
++    if(v.leBytes<27 || v.leBytes>65535 || !v.lePackets || v.lePackets>255)return {};
++    return {uint64_t(v.aclBytes)*v.aclPackets+uint64_t(v.leBytes)*v.lePackets,
++            2,v.aclPackets+v.lePackets,v.aclBytes<v.leBytes?v.aclBytes:v.leBytes};
++}
++template<class T> inline void discard(T &v){
++    static_assert(__is_trivially_copyable(T) && sizeof(T)<=40,"small numeric copy only");
++    volatile unsigned char *p=reinterpret_cast<volatile unsigned char *>(&v);
++    for(unsigned i=0;i<sizeof(T);++i)p[i]=0;
++}
++// Only a state word survives the visit. The producer publishes with queryResult
++// release; the observer loads it before and after the existing idle observation.
++class Once final {
++    enum : unsigned {fresh,inspecting,retired};
++    unsigned state=fresh;
++public:
++    Once()=default;
++    Once(const Once &)=delete;
++    Once &operator=(const Once &)=delete;
++    bool sealed()const{return __atomic_load_n(&state,__ATOMIC_ACQUIRE)==retired;}
++    void retire(){__atomic_store_n(&state,retired,__ATOMIC_RELEASE);}
++    template<class Get,class Consume>
++    bool inspect(int before,int after,bool idle,Get get,Consume consume) {
++        unsigned expected=fresh;
++        if(!__atomic_compare_exchange_n(&state,&expected,inspecting,false,
++                                        __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return false;
++        Summary out{};
++        if(before==1 && after==1 && idle){
++            View copy=get();
++            out=capacity(copy);
++            discard(copy);
++        }
++        // Concurrent cancellation before this commit suppresses the callback.
++        // An already committed synchronous diagnostic may finish printing.
++        expected=inspecting;
++        const bool committed=__atomic_compare_exchange_n(&state,&expected,retired,false,
++                                                         __ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);
++        if(committed)consume(static_cast<const Summary &>(out));
++        discard(out);
++        return committed;
++    }
++};
++static_assert(sizeof(Once)==sizeof(unsigned) && __atomic_always_lock_free(sizeof(unsigned),0),
++              "one native state word, no allocation or cached data");
++}
+diff --git a/package/Tb321fuBtOwner.inc b/package/Tb321fuBtOwner.inc
+new file mode 100644
+--- /dev/null
++++ b/package/Tb321fuBtOwner.inc
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Uses only the existing final sample and state published by the visit worker.
++namespace {
++tb_bt_owner::Once btOwner{};
++static tb_bt_owner::View closedBtView(){
++    const auto &c=btObs.clock;
++    const auto &f=btFifoResult;
++    if(!wcnStartCheck.closed || wcnStartCheck.waiting ||
++       (wcnStartCheck.when!=20 && wcnStartCheck.when!=35) ||
++       btObs.result || !c.attempted || !c.restored || c.probe || c.stage!=3 ||
++       c.prior!=tb_bt::coldVote || btObs.finalVote!=c.prior ||
++       !btSourceTest.restored || btSourceTest.probe || btSourceTest.bad ||
++       btSourceTest.applied!=4 || btSourceTest.undo!=4 || btSourceTest.updates!=2 ||
++       btRateFinal[0] || btRateFinal[1]!=0x100000 || btRateFinal[2] || btRateFinal[3] || btRateFinal[4] ||
++       btUnknown || btDifferences || !btSignals.restored || btSignals.bad || tb_bt_en::wireBus ||
++       btSignals.set!=4 || btSignals.dropped!=4 || btSignals.first!=12 || btSignals.final!=12 ||
++       f.result || !f.handoff || !f.finish || !f.config.restored || f.config.bad ||
++       f.config.seen!=tb_uart::fields || f.config.writes!=15 || f.config.undone!=15 ||
++       f.after || f.am || f.as || f.txs || f.rxs ||
++       btTransfer.result || !btTransfer.acknowledged || !btTransfer.closed ||
++       btTransfer.restored!=1 || btTransfer.engine.abort || btTransfer.engine.discard ||
++       btPost.result || btPost.changed!=1 || btPost.restored!=1 ||
++       btCaps.result || btCaps.closed!=5 || btCaps.aborts || btCaps.dropped ||
++       (btCaps.support&15)!=15)return {};
++    return btCaps.capabilities();
++}
++static void observeClosedBt(unsigned mode,int before,int after,const Snapshot &s){
++    const bool idle=mode==3 && s.idle() && !s.ma && !s.sa && s.vote[2]==tb_bt::coldVote &&
++                    s.cmd==0x80000000 && s.source==0x100000 &&
++                    tb_bt_en::quiet(tb_bt_en::levels(s.pin+4,s.io+4));
++    btOwner.inspect(before,after,idle,closedBtView,[](const tb_bt_owner::Summary &v){
++        printf("[TB321FU-BT-OWNER] t=100 accepted=%u pools=%u slots=%u bytes=%llu common=%u sealed=%u\n",
++               unsigned(v.pools!=0),v.pools,v.slots,(unsigned long long)v.bytes,v.common,unsigned(btOwner.sealed()));
++    });
++}
++}

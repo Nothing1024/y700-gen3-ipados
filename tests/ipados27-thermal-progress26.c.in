@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// Synthetic memory only. The original functions are inserted at BOARD.
+// Interrupt publication at deterministic call boundaries without timers or sleep.
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <zlib.h>
+
+#include "Tb321fuLoad27.h"
+static struct tb_load_history load_history;
+static struct tb_peak_sample progress_peaks;
+static volatile int32_t tb321fu_thermal_peak[TB_PEAK_GROUPS];
+static volatile uint32_t tb321fu_thermal_runs[TB_RUN_COUNTERS];
+static bool load_enabled = true;
+struct tb_daily_services { int unused; };
+struct tb_daily_windows { int unused; };
+
+static uint32_t sample[64], native_touch_irq_stats[4], tb321fu_autoreset_deadline_sec = 95, processor_avail_count = 8;
+volatile uint32_t tb321fu_thermal_sequence, tb321fu_thermal_stage, tb321fu_thermal_samples;
+volatile uint32_t tb321fu_thermal_over_crit, tb321fu_thermal_crit_active, tb321fu_cpu_speed_limit_pct;
+enum point { stable, inside, twice, before_crc, after_crc, before_aux, held_odd, first_alert, next_alert, cpu_only, gpu_only, empty, finish_early, count };
+static const char *names[] = {"stable","inside","twice","before_crc","after_crc","before_aux","held_odd","first_alert","next_alert","cpu_only","gpu_only","empty","finish_early"};
+static enum point when;
+static unsigned reads, load_count, stored;
+static uint32_t v4_seen[64], aux4[64], aux5[64];
+static int32_t peak_value(uint32_t n, unsigned group) {
+    return group == 7 ? INT32_MIN : (int32_t)(n * 1000u + group * 100u);
+}
+static void set_peaks(void) {
+    for (unsigned g = 0; g < TB_PEAK_GROUPS; ++g)
+        tb321fu_thermal_peak[g] = peak_value(tb321fu_thermal_samples, g);
+}
+static void check_peaks(bool coherent) {
+    if (!load_history.peaks_enabled || !coherent) {
+        assert(!progress_peaks.samples);
+        return;
+    }
+    assert(progress_peaks.samples && progress_peaks.samples == aux5[49]);
+    for (unsigned g = 0; g < TB_PEAK_GROUPS; ++g)
+        assert(progress_peaks.mc[g] == peak_value(aux5[49], g));
+}
+static void advance(void) {
+    ++tb321fu_thermal_sequence;
+    tb321fu_thermal_over_crit = (tb321fu_thermal_samples == 81) ? 2u : 4u;
+    tb321fu_thermal_crit_active = 1u;
+    tb321fu_cpu_speed_limit_pct = 68u;
+    ++tb321fu_thermal_samples;
+    set_peaks();
+    ++tb321fu_thermal_sequence;
+}
+
+static void produce(uint32_t out[12], struct tb_gov_window *window) {
+    assert(++reads <= 2);
+    assert((window != NULL) == load_history.governor_enabled);
+    unsigned n = tb321fu_thermal_samples;
+    unsigned mask = (tb321fu_thermal_sequence & 1u) || when == empty ? 0u :
+                      when == cpu_only ? 1u : when == gpu_only ? 2u : 3u;
+    out[0] = 0x7fcu | mask;
+    out[1] = mask & 1u ? 79000u + (n - 81u) * 2000u : 0u;
+    out[2] = mask & 2u ? 61000u + (n - 81u) * 1000u : 0u;
+    for (unsigned i = 3; i < 12; ++i) out[i] = 1000u * reads + i;
+    if (window) *window = (struct tb_gov_window){.seq=120u+reads,.end_ticks=100u+reads};
+    if (when == twice || (reads == 1u && (when == inside || when == next_alert))) advance();
+    if (when == finish_early && reads == 1) {
+        ++tb321fu_thermal_samples;
+        set_peaks();
+        ++tb321fu_thermal_sequence;
+    }
+}
+void tb321fu_ipados27_power_stats_timed(uint32_t out[12], struct tb_gov_window *window) {
+    assert(window);
+    produce(out, window);
+}
+static void tb321fu_ipados27_power_stats(uint32_t out[12]) { produce(out, NULL); }
+static uint64_t counter_now(void) { return 45000; }
+static uint64_t mach_absolute_time(void) { return 122; }
+static uint64_t load_microseconds(uint64_t delta) { return delta; }
+static void tb_daily_pack(uint32_t *out, const uint32_t *v3, uint32_t *p, struct tb_daily_services *services, uint32_t ms) {
+    assert(v3 && p == sample + 4 && services && ms == 45000u);
+    memset(out, 0, 256);
+    memcpy(out,"TBG2SUM4",8);
+    out[2] = 45; out[3] = ms; out[5] = 9;
+}
+static void tb321fu_ipados27_daily_display(uint32_t *out) { (void)out; }
+static uint32_t tb321fu_ipados27_repeat_count(void) { return 0; }
+static void tb321fu_ipados27_gpu_events(uint32_t *out) {
+    (void)out;
+    if (when == before_aux) advance();
+}
+static uint32_t tb321fu_ipados27_iris_stats(uint32_t *out) { (void)out; return 0; }
+static void tb321fu_ipados27_latch_stats(uint32_t *out) { (void)out; }
+static void tb_daily_windows_update(struct tb_daily_windows *w, uint32_t *v4, uint32_t n) {
+    assert(w && v4 && n == 0);
+    if (when == before_crc) advance();
+}
+static uint32_t digest(const uint32_t *r) { return crc32(0, (const Bytef*)r, 252); }
+static void checksum(uint32_t *r) { r[63] = digest(r); }
+static void publish_load(const uint32_t *v4, const struct tb_gov_window *window, uint64_t age_us,
+                         uint64_t start, uint64_t cut, uint64_t hz) {
+    assert(!start && cut == 45000 && hz == 1000);
+    assert(++load_count == 1 && v4[63] == digest(v4));
+    if (load_history.governor_enabled) {
+        assert(window && window->seq == 120u + reads && window->end_ticks == 100u + reads);
+        assert(age_us == 22u - reads);
+    } else {
+        assert(age_us == UINT64_MAX);
+    }
+}
+static void append_daily(const uint32_t *r, char kind) {
+    assert(r[63] == digest(r));
+    if (kind == 'V') {
+        assert(stored++ == 0);
+        memcpy(v4_seen, r, 256);
+        if (when == after_crc || when == first_alert || when == next_alert) advance();
+    } else {
+        assert(kind == 'A' && stored++ == 1);
+        memcpy(aux4, r, 256);
+    }
+}
+static void tb321fu_g2_publish(const uint32_t *v4, const uint32_t *aux) {
+    assert(stored++ == 2 && !memcmp(v4_seen, v4, 256));
+    memcpy(aux5, aux, 256);
+}
+static void publish_radio(const uint32_t *v4, const uint32_t *aux) {
+    assert(stored++ == 3 && !memcmp(v4_seen, v4, 256) && !memcmp(aux5, aux, 256));
+}
+// BOARD
+int main(void) {
+    const uint32_t v3[64] = {0};
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        load_history.governor_enabled = mode != 0;
+        load_history.peaks_enabled = mode == 2;
+        for (when = stable; when < count; ++when) {
+            reads = 0; load_count = 0; stored = 0;
+            tb321fu_thermal_sequence = 162u + (when == held_odd || when == finish_early);
+            tb321fu_thermal_stage = 2; tb321fu_thermal_samples = 81;
+            set_peaks();
+            tb321fu_thermal_over_crit = when == first_alert ? 1u : 0u;
+            tb321fu_thermal_crit_active = 0; tb321fu_cpu_speed_limit_pct = 100u;
+            publish_daily(v3,0);
+            assert(stored == 4 && reads && load_count == 1);
+            assert(!memcmp(v4_seen,"TBG2SUM4",8));
+            assert(!memcmp(aux4,"TBG2AUX4",8) && !memcmp(aux5,"TBG2AUX5",8));
+            assert(!memcmp(aux4+48,aux5+48,20));
+            check_peaks(when != twice && when != held_odd);
+            assert(aux4[62] == v4_seen[63] && aux5[62] == v4_seen[63]);
+            assert(digest(aux4) == aux4[63] && digest(aux5) == aux5[63]);
+            assert((v4_seen[34] & ~3u) == 0x7fc);
+            for (unsigned i = 3; i < 12; ++i) assert(v4_seen[34+i] == reads*1000u + i);
+            printf("%u %s %u %u %u %u %u %u %u %u %u %u\n",
+                   mode,names[when],reads,v4_seen[34]&3u,v4_seen[35],v4_seen[36],
+                   aux5[48],aux5[49],aux5[50],aux5[51],aux5[52],tb321fu_thermal_samples);
+        }
+    }
+    return 0;
+}

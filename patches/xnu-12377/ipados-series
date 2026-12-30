@@ -1,0 +1,37 @@
+# TB321FU board patch series for xnu-12377.121.6 (iPadOS 27.0.1 24A446, arm64e 4 KiB).
+# Built on top of upstream refs-ipados27/UniXNU arch (90) + soc (2) + ipados-27 OS (8) patches.
+ipados/zzye-sheng-cpu-idle.patch
+ipados/zzyf-sheng-amp.patch
+ipados/tb321fu-ipados27-source-storage-runtime.patch
+ipados/zzzz-sheng-ipados27-bringup.patch
+ipados/vmwait-dyld-pager-source-release.patch
+ipados/sheng-wifi-launchd-cache.patch
+ipados/sheng-bluetooth-runtime.patch
+ipados/zzzzzzzzzz-sheng-sigp-reinit-assert.patch
+ipados/sheng-appsync-runtime.patch
+ipados/sheng-appsync-user-trust.patch
+ipados/zzzzzzzzzzz-sheng-edge-matrix.patch
+ipados/sheng-edge-prime-cpu.patch
+ipados/sheng-platform-sleep.patch
+ipados/sheng-psci-idle.patch
+ipados/sheng-cpu-sched-ccidx.patch
+ipados/sheng-tmp-dyld-initial-page-workaround.patch
+ipados/tb321fu-ipados27-pac-tgran16-probe.patch
+ipados/tb321fu-ipados27-ramoops.patch
+tb321fu-gpu-config-tables.patch
+tb321fu-arm64-inner-shareable.patch
+ipados/tb321fu-ipados27-microtime.patch
+tb321fu-skip-wfi-cache-flush.patch
+erhai-vm-share-authenticated-cache-mappings.patch
+erhai-vm-align-64bit-user-va-16k.patch
+opd2515-0038-text-fixup-max-64.patch
+erhai-kmem-alloc-contig-ungobble.patch
+erhai-work-interval-release-tg-disposal.patch
+erhai-k273-pipe2-clofork.patch
+erhai-bsd-darwin26-clofork-at-syscalls.patch
+erhai-kqueue-note-wl-discover.patch
+erhai-persona-pidinfo-audit-token.patch
+ipados/tb321fu-ipados27-strip-dev-sanitizers.patch
+ipados/tb321fu-ipados27-lse-and-d3-rail.patch
+ipados/tb321fu-ipados27-union-bindfs-vnode-ref.patch
+ipados/tb321fu-ipados27-rootvnode-union-refcount.patch

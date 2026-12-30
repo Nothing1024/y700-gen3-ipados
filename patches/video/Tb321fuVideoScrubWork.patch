@@ -1,0 +1,165 @@
+--- a/Tb321fuVideoScrubQueue.h
++++ b/Tb321fuVideoScrubQueue.h
+@@ -15,10 +15,17 @@
+     TB_SCRUB_WAIT=0, TB_SCRUB_READY=1, TB_SCRUB_STALE=2, TB_SCRUB_ERROR=3, TB_SCRUB_INVALID=4
+ };
+ 
++// Queue-lifetime work through this result, including abandoned requests.
++// Sampled on the worker, then copied with the image under the same lock.
++struct tb_scrub_work {
++    uint64_t sessions,submitted,callbacks,previews,hits,retargets;
++};
++
+ struct tb_scrub_result {
+     unsigned movie,position,stage;
+     int32_t status;
+     uint64_t elapsed_ns;
++    struct tb_scrub_work work;
+ };
+ 
+ // The decoder uses its built-in silent movie 0..3. Position is a display
+--- a/Tb321fuVideoScrubQueue.c
++++ b/Tb321fuVideoScrubQueue.c
+@@ -18,6 +18,7 @@
+     uint64_t running,decoder_generation;
+     unsigned movie;
+     struct tb_scrub *decoder;
++    struct tb_scrub_work work;
+     uint8_t scratch[TB_PREVIEW_SIZE];
+     // Latest completed result. The owner only ever tries the lock.
+     pthread_mutex_t lock;
+@@ -70,6 +71,8 @@
+     const struct tb_scrub_limit limit={start+2000000000ull,tb_scrub_cancelled,q,
+                                        tb_scrub_superseded};
+     struct tb_scrub_result result={.movie=movie,.position=position};
++    const struct tb_scrub_stats before=q->decoder?q->decoder->stats:(struct tb_scrub_stats){0};
++    bool partial=false;
+     if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)>=limit.deadline) result.stage=17;
+     else {
+         if (!q->decoder) {
+@@ -82,11 +85,24 @@
+             // The next event can continue at the first unsubmitted frame.
+             // A movie switch, explicit cancellation or close still releases
+             // the old decoder before serving a different generation.
+-            if (!q->decoder->stats.stage && tb_scrub_superseded(q)) return;
++            partial=!q->decoder->stats.stage && tb_scrub_superseded(q);
+             result.stage=q->decoder->stats.stage?q->decoder->stats.stage:19;
+             result.status=q->decoder->stats.status;
+         }
+     }
++    if (q->decoder) {
++        const struct tb_scrub_stats after=q->decoder->stats;
++        q->work.sessions+=after.sessions-before.sessions;
++        q->work.submitted+=after.submitted-before.submitted;
++        q->work.callbacks+=after.callbacks-before.callbacks;
++        q->work.previews+=after.previews-before.previews;
++        q->work.hits+=after.hits-before.hits;
++    }
++    if (partial) {
++        ++q->work.retargets;
++        return;
++    }
++    result.work=q->work;
+     TB_SCRUB_HOOK(q,2);
+     const uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+     if (now>=limit.deadline && !result.stage) result.stage=17;
+--- a/Tb321fuVideoScrubEngine.inc
++++ b/Tb321fuVideoScrubEngine.inc
+@@ -6,8 +6,8 @@
+ #include "Tb321fuVideoScrubImage.h"
+ #include "Tb321fuVideoScrubExpected.h"
+ 
+-static NSString *const TBPreviewAuditName=@"Y700Preview-v1.json";
+-static NSString *const TBPreviewDragName=@"Y700Drag-v1.json";
++static NSString *const TBPreviewAuditName=@"Y700Preview-v2.json";
++static NSString *const TBPreviewDragName=@"Y700Drag-v2.json";
+ 
+ static NSString *TBPreviewRuntime(void) {
+ #if TARGET_OS_IOS && !TARGET_OS_SIMULATOR && !TARGET_OS_MACCATALYST
+@@ -36,6 +36,7 @@
+     NSMutableArray<NSArray<NSNumber *> *> *_rows;
+     uint8_t _nv12[TB_SCRUB_PREVIEW_BYTES];
+     BOOL _audit,_failed;
++    struct tb_scrub_work _work;
+ }
+ - (instancetype)initWithAudit:(BOOL)audit;
+ - (BOOL)requestMovie:(unsigned)movie position:(unsigned)position;
+@@ -98,6 +99,7 @@
+     struct tb_scrub_result result={0};
+     const unsigned state=tb_scrub_queue_take(_queue,_ticket,_nv12,sizeof _nv12,&result);
+     const uint64_t now=clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
++    if (state==TB_SCRUB_READY || state==TB_SCRUB_ERROR) _work=result.work;
+     if (_audit && now-_first>=45000000000ull) result.stage=56;
+     else if (state==TB_SCRUB_WAIT) {
+         if (now-_started<2250000000ull) return TB_SCRUB_WAIT;
+@@ -145,7 +147,10 @@
+ - (NSDictionary *)report {
+     if (!_queue || _ticket || !_rows.count || (_audit && !_failed && _rows.count!=120) ||
+         _requested!=_replaced+_trimmed+_rows.count) return nil;
+-    return @{@"schema":@1,@"engine":@"VideoScrub",@"runtime":TBPreviewRuntime(),
++    NSDictionary *work=@{@"sessions":@(_work.sessions),@"submitted":@(_work.submitted),
++                         @"callbacks":@(_work.callbacks),@"previews":@(_work.previews),
++                         @"hits":@(_work.hits),@"retargets":@(_work.retargets)};
++    return @{@"schema":@2,@"engine":@"VideoScrubContinued",@"runtime":TBPreviewRuntime(),@"work":work,
+              @"mode":_audit?@"audit":@"drag",@"run":@(_run),@"requested":@(_requested),
+              @"replaced":@(_replaced),@"trimmed":@(_trimmed),@"rows":_rows.copy};
+ }
+--- a/main.m
++++ b/main.m
+@@ -44,10 +44,10 @@
+     [super viewDidLoad];
+     self.view.backgroundColor=UIColor.systemGroupedBackgroundColor;
+     self.view.tintColor=UIColor.systemBlueColor;
+-    UILabel *title=[self label:@"Y700 视频预览" style:UIFontTextStyleLargeTitle];
++    UILabel *title=[self label:@"Y700 拖动预览" style:UIFontTextStyleLargeTitle];
+     title.accessibilityTraits|=UIAccessibilityTraitHeader;
+     UILabel *help=[self label:@"拖动查看自带的无声色条。每段 30 帧，只显示核对过的画面。"
+-                              @"完整检查会将四段结果保存在应用内。" style:UIFontTextStyleBody];
++                              @"报告记录解码次数、压缩帧数与缓存命中次数。" style:UIFontTextStyleBody];
+     help.textColor=UIColor.secondaryLabelColor;
+     self.codec=[[UISegmentedControl alloc] initWithItems:@[@"H.264",@"HEVC"]];
+     self.size=[[UISegmentedControl alloc] initWithItems:@[@"720p",@"1080p"]];
+@@ -247,8 +247,10 @@
+     NSArray<NSNumber *> *row=self.engine.last;
+     if (!self.auditing && state==TB_SCRUB_READY && cg) {
+         self.image.image=[UIImage imageWithCGImage:cg];
+-        self.shown.text=[NSString stringWithFormat:@"第 %u 帧 · 预览通过 · 取图 %.2f 毫秒",
+-                         row[1].unsignedIntValue+1,row[4].doubleValue/1000.0];
++        NSDictionary *work=self.engine.report[@"work"];
++        self.shown.text=[NSString stringWithFormat:@"第 %u 帧 · 取图 %.2f 毫秒\n"
++            @"本轮已提交 %@ 个压缩帧，命中缓存 %@ 次",row[1].unsignedIntValue+1,
++            row[4].doubleValue/1000.0,work[@"submitted"],work[@"hits"]];
+         self.image.accessibilityValue=self.shown.text;
+     }
+     if (cg) CGImageRelease(cg);
+--- a/Info.plist
++++ b/Info.plist
+@@ -5,7 +5,7 @@
+ 	<key>CFBundleDevelopmentRegion</key>
+ 	<string>zh-Hans</string>
+ 	<key>CFBundleDisplayName</key>
+-	<string>Y700 视频预览</string>
++	<string>Y700 拖动预览</string>
+ 	<key>CFBundleExecutable</key>
+ 	<string>$(EXECUTABLE_NAME)</string>
+ 	<key>CFBundleIdentifier</key>
+--- a/VideoScrub.xcodeproj/project.pbxproj
++++ b/VideoScrub.xcodeproj/project.pbxproj
+@@ -65,7 +65,7 @@
+ 				GENERATE_INFOPLIST_FILE = "NO";
+ 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
+ 				INFOPLIST_FILE = "Info.plist";
+-				PRODUCT_BUNDLE_IDENTIFIER = "org.unixnu.tb321fu.VideoScrub";
++				PRODUCT_BUNDLE_IDENTIFIER = "org.unixnu.tb321fu.VideoScrubContinued";
+ 				SUPPORTS_MACCATALYST = "NO";
+ 				CODE_SIGN_STYLE = "Automatic";
+ 				TARGETED_DEVICE_FAMILY = "2";
+@@ -114,7 +114,7 @@
+ 				GENERATE_INFOPLIST_FILE = "NO";
+ 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
+ 				INFOPLIST_FILE = "Info.plist";
+-				PRODUCT_BUNDLE_IDENTIFIER = "org.unixnu.tb321fu.VideoScrub";
++				PRODUCT_BUNDLE_IDENTIFIER = "org.unixnu.tb321fu.VideoScrubContinued";
+ 				SUPPORTS_MACCATALYST = "NO";
+ 				CODE_SIGN_STYLE = "Automatic";
+ 				TARGETED_DEVICE_FAMILY = "2";

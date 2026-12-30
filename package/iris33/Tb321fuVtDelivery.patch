@@ -1,0 +1,167 @@
+SPDX-License-Identifier: BSD-2-Clause-Patent
+TB321FU: observe VideoToolbox frame delivery after Tb321fuAv1Order.patch.
+Sent frames count successful sendDemt calls with pixels, including guest rejections.
+DbufNoSurface includes missing status if the guest also supplied no usable surface.
+
+--- a/VtHost.cpp
++++ b/VtHost.cpp
+@@ -69,6 +69,69 @@
+ // The host's last diagnostic lines, a ring of 64 (the kernel's message buffer turns over too fast to keep them).
+ char vt_host_trace[64][112];
+ volatile uint32_t vt_host_trace_count;
++}
++
++// Per-boot aggregate delivery diagnostics. No identifiers, addresses, payloads or traces.
++namespace {
++namespace delivery {
++// Indices in kern.tb321fu.vtdelivery27. The first seven are the existing host totals.
++enum Field : unsigned {
++    DirectSent = 7, CopySent,
++    DemtReplies, DemtErrors, DemtLastError,
++    DbufReplies, DbufErrors, DbufLastError,
++    DfrmSync, DfrmAsync, DfrmDecodeOrder, DemtMissingStatus, DbufMissingStatus,
++    DfrmSyncDeferred, DfrmSyncReplies, DfrmAsyncReplies, DbufNoSurface, Count
++};
++static_assert(Count == 24);
++uint32_t counters[Count - DirectSent];
++// The row loops completed. Split by the fixed visible area of the silent
++// 720p probes, independent of sends and replies. No pixel data is read here.
++uint32_t raster[2];
++
++void note(Field field) {
++    __atomic_fetch_add(&counters[field - DirectSent], 1u, __ATOMIC_RELAXED);
++}
++
++void guestReply(uint32_t type, bool status, int32_t error, bool surface) {
++    const bool demt = type == cc("Demt");
++    if (!demt && type != cc("Dbuf")) return;
++    note(demt ? DemtReplies : DbufReplies);
++    if (!status) note(demt ? DemtMissingStatus : DbufMissingStatus);
++    if (error) {
++        note(demt ? DemtErrors : DbufErrors);
++        // Preserve the most recent nonzero signed OSStatus across successful replies.
++        const Field last = demt ? DemtLastError : DbufLastError;
++        __atomic_store_n(&counters[last - DirectSent], uint32_t(error), __ATOMIC_RELAXED);
++    } else if (!demt && !surface) {
++        note(DbufNoSurface);
++    }
++}
++} // namespace delivery
++} // namespace
++
++// Timed diagnostics only. Per-boot totals can include other sessions.
++// Each counter is sampled independently. Never infer successful display.
++extern "C" void tb321fu_vt_raster(uint32_t out[8]) {
++    using namespace delivery;
++    constexpr unsigned fields[] = {DirectSent, CopySent, DemtReplies, DemtErrors, DemtMissingStatus};
++    for (unsigned i = 0; i < 5; ++i)
++        out[i] = __atomic_load_n(&counters[fields[i] - DirectSent], __ATOMIC_RELAXED);
++    out[5] = __atomic_load_n(&vt_host_errors, __ATOMIC_RELAXED);
++    out[6] = __atomic_load_n(&raster[0], __ATOMIC_RELAXED);
++    out[7] = __atomic_load_n(&raster[1], __ATOMIC_RELAXED);
++}
++
++// A read never resets counters. Concurrent activity can span adjacent words.
++extern "C" void tb321fu_vt_delivery(uint32_t out[24]) {
++    out[0] = vt_host_sessions;
++    out[1] = vt_host_frames_in;
++    out[2] = vt_host_frames_out;
++    out[3] = vt_host_frames_dropped;
++    out[4] = vt_host_frames_skipped;
++    out[5] = vt_host_errors;
++    out[6] = vt_host_unknown;
++    for (unsigned i = delivery::DirectSent; i < delivery::Count; ++i)
++        out[i] = __atomic_load_n(&delivery::counters[i - delivery::DirectSent], __ATOMIC_RELAXED);
+ }
+ 
+ namespace {
+@@ -973,6 +1036,14 @@
+                 row(surface + to.plane[1].offset + y * to.plane[1].bytesPerRow, chroma + uint64_t(y) * s->captureStride, width,
+                     to.plane[1].bytesPerRow);
+         }
++        // Count only an 8-bit video-range NV12 copy whose loops traversed
++        // at least 1280 visible bytes on 720 luma and 360 chroma rows.
++        // This is neither a comparison of pixels nor an ownership signal.
++        const bool covered = !p010 && to.format == cc("420v") && to.planes == 2 &&
++            width >= 1280 && height >= 720 && chromaRows >= 360 &&
++            s->captureStride >= 1280 && to.plane[1].width >= 640 &&
++            to.plane[0].bytesPerRow >= 1280 && to.plane[1].bytesPerRow >= 1280;
++        __atomic_fetch_add(&delivery::raster[covered ? 0 : 1], 1u, __ATOMIC_RELAXED);
+     }
+     OSSafeReleaseNULL(map);
+     memory->complete();
+@@ -1009,7 +1080,10 @@
+         e.s32(cc(",err"), 0);
+         e.u32(cc(",inf"), sync ? 0 : 1);
+         e.uuid(cc(",uui"), buffer.uuid);
+-        if (sendDemt(s, e, message, request, frame, sync)) vt_host_frames_out = vt_host_frames_out + 1;
++        if (sendDemt(s, e, message, request, frame, sync)) {
++            vt_host_frames_out = vt_host_frames_out + 1;
++            delivery::note(delivery::DirectSent);
++        }
+         ++s->statOut;
+         s->lastOutAt = mach_absolute_time();
+         return true;
+@@ -1056,7 +1130,10 @@
+     // An asynchronous frame's not waited for: the guest's answer to a Demt carries nothing this side uses (an answer no one
+     // awaits is let go, see vt_host_message), and waiting for it was a round trip to the player's process for every
+     // frame -- 40 ms a frame for the lock screen's (a background process), when it gave thousands of frames a second.
+-    if (sendDemt(s, e, message, emit, frame, sync)) vt_host_frames_out = vt_host_frames_out + 1;
++    if (sendDemt(s, e, message, emit, frame, sync)) {
++        vt_host_frames_out = vt_host_frames_out + 1;
++        delivery::note(delivery::CopySent);
++    }
+     ++s->statOut;
+     s->lastOutAt = mach_absolute_time();
+     return false;
+@@ -1104,7 +1181,8 @@
+     w.header(cc("dfrm"), FlagReply, s->uuid, request);
+     w.s32(cc(",err"), error);
+     w.u32(cc(",inf"), async ? 1 : 0);
+-    sendToGuest(s->client, w, buffer);
++    if (sendToGuest(s->client, w, buffer))
++        delivery::note(async ? delivery::DfrmAsyncReplies : delivery::DfrmSyncReplies);
+ }
+ 
+ void releaseAsync(Session *s, int32_t error = 0, bool all = false);
+@@ -2980,7 +3058,12 @@
+     paramS64(m, n, cc(",frm"), frame);
+     IOLockLock(s->lock);
+     const bool deferred = sync && s->decodeOrder && s->syncReplyCount < MaxSyncReplies;
+-    if (deferred) s->syncReplies[s->syncReplyCount++] = {frame, request, 0, false};
++    delivery::note(sync ? delivery::DfrmSync : delivery::DfrmAsync);
++    if (s->decodeOrder) delivery::note(delivery::DfrmDecodeOrder);
++    if (deferred) {
++        delivery::note(delivery::DfrmSyncDeferred);
++        s->syncReplies[s->syncReplyCount++] = {frame, request, 0, false};
++    }
+     IOLockUnlock(s->lock);
+     const int error = queueFrame(s, m, n);
+     if (!deferred && !sync && !error) {
+@@ -3210,7 +3293,7 @@
+         Session *s = findSession(c, h.uuid);
+         if (!s) { IOLockUnlock(c->listLock); return 0; }
+         int32_t error = 0;
+-        paramS32(m, n, cc(",err"), error);
++        const bool hasStatus = paramS32(m, n, cc(",err"), error);
+         Param uuid;
+         SurfaceView view;
+         bool surface = false;
+@@ -3238,6 +3321,7 @@
+             IOLockUnlock(s->surfaceLock);
+             if (!surface) failed(42, int32_t(surfaces[0]));
+         }
++        delivery::guestReply(h.type, hasStatus, error, surface);
+         IOLockLock(s->lock);
+         if (s->awaitedRequest == h.request) {
+             s->replyError = error;
+@@ -3381,7 +3465,8 @@
+         w.header(h.type, FlagReply, h.uuid, h.request);
+         w.s32(cc(",err"), error);
+         w.u32(cc(",inf"), sync ? 0 : 1);
+-        sendToGuest(c, w, buffer);
++        if (sendToGuest(c, w, buffer))
++            delivery::note(sync ? delivery::DfrmSyncReplies : delivery::DfrmAsyncReplies);
+         break;
+     }
+     case cc("dfin"):

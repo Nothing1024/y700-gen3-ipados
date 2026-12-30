@@ -1,0 +1,54 @@
+diff --git a/osfmk/kern/processor.c b/osfmk/kern/processor.c
+index 3e35085f..30cf9666 100644
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -2032,3 +2032,49 @@ sched_perfcontrol_inherit_recommendation_from_tg(__unused perfcontrol_class_t pe
+ }
+ 
+ #endif /* defined(__arm64__) */
++
++/* The legacy helper uses zero for absent processors. The board governor
++ * needs to distinguish this from a genuine counter value of zero. */
++static uint64_t
++sheng_read_cpu_idle_mach(int cpu, uint64_t unavailable)
++{
++#if defined(__arm64__) && !SCHED_TEST_HARNESS
++	if (cpu < 0 || cpu > ml_get_max_cpu_number()) {
++		return unavailable;
++	}
++#endif
++	processor_t p = cpu_to_processor(cpu);
++	if (p == PROCESSOR_NULL) {
++		return unavailable;
++	}
++	struct recount_usage usage = {};
++	uint64_t idle = 0;
++	recount_processor_usage(&p->pr_recount, &usage, &idle);
++	return idle;
++}
++
++uint64_t sheng_cpu_idle_mach(int cpu);
++uint64_t
++sheng_cpu_idle_mach(int cpu)
++{
++	return sheng_read_cpu_idle_mach(cpu, 0);
++}
++
++#if defined(__arm64__) && !SCHED_TEST_HARNESS
++/* Published by ml_cpu_up/down. CPU data can exist before a core runs. */
++extern _Atomic uint64_t ml_cpu_up_processors;
++uint64_t sheng_cpu_online_idle_mach(int cpu);
++uint64_t
++sheng_cpu_online_idle_mach(int cpu)
++{
++	if (cpu < 0 || cpu >= 64) {
++		return UINT64_MAX;
++	}
++	const uint64_t bit = 1ULL << cpu;
++	if (!(os_atomic_load(&ml_cpu_up_processors, acquire) & bit)) {
++		return UINT64_MAX;
++	}
++	const uint64_t idle = sheng_read_cpu_idle_mach(cpu, UINT64_MAX);
++	return (os_atomic_load(&ml_cpu_up_processors, acquire) & bit) ? idle : UINT64_MAX;
++}
++#endif

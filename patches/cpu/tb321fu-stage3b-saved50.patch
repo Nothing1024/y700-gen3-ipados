@@ -1,0 +1,61 @@
+--- a/package/Tb321fuStage3B.cpp
++++ b/package/Tb321fuStage3B.cpp
+@@ -255,6 +255,47 @@
+ }
+ #endif
+ 
++#if defined(TB321FU_NOTIFY_SNAPSHOT)
++#if TB321FU_NOTIFY_SNAPSHOT != 1 || !defined(TB321FU_NOTIFY_TIMING) || TB321FU_NOTIFY_TIMING != 1 || \
++    !defined(TB321FU_CPU_START_TIMING) || TB321FU_CPU_START_TIMING != 1 || \
++    !defined(TB321FU_CORE_ENTRY) || TB321FU_CORE_ENTRY != 1 || !defined(TB321FU_CORE_QUERY) || \
++    TB321FU_CORE_QUERY != 1 || defined(TB321FU_CAPTURE_WARM)
++#error Only the ordinary notification and C-entry query can retain this failed gate
++#endif
++// Executed after the existing 50 s heartbeat only when the original 15 s gate stayed closed.
++// Read the first recorded times and the 35 s cache. Never sample the firmware or timer here.
++static void reportSavedCpu(unsigned sample,const tb_timing::CoreStart &g,const tb_cpu::Survey &q){
++    if(!sample || g.ready())return;
++    const auto after=__atomic_load_n(tb321fu_edge_ticks+1,__ATOMIC_ACQUIRE);
++    const auto before=__atomic_load_n(tb321fu_edge_ticks,__ATOMIC_ACQUIRE);
++    unsigned marks[6]={},earlier[3]={},later[3]={},fw[3]={};
++    for(unsigned c=1;c<8;++c){
++        const unsigned bit=1u<<c;
++        const auto run=coreTimes.read(c,3);
++        const auto driver=coreTimes.read(c,2);
++        const auto entry=__atomic_load_n(&tb321fu_arm_entry[c][0],__ATOMIC_ACQUIRE);
++        const auto helper=coreTimes.read(c,4);
++        const auto reply=coreTimes.read(c,1);
++        const auto issue=coreTimes.read(c,0);
++        const uint64_t stamps[6]={issue,reply,helper,entry,driver,run};
++        for(unsigned j=0;j<6;++j)if(stamps[j])marks[j]|=bit;
++        for(unsigned j=0;j<3;++j){
++            const auto tick=stamps[j+3];
++            if(before && tick && tick<before)earlier[j]|=bit;
++            if(after && tick>after)later[j]|=bit;
++        }
++        if((q.valid&bit) && q.states[c]>=0 && q.states[c]<=2)fw[q.states[c]]|=bit;
++    }
++    printf("[TB321FU-CPU-SAVED] id=%u t=50 g15=%u/%u/%u/%x/%x/%x/%x/%x/%x "
++           "marks=%x/%x/%x/%x/%x/%x edge=%llx/%llx/%x/%x/%x/%x/%x/%x q35=%u/%x/%x/%x/%x/%x\n",
++           sample,g.request,g.edge,g.running,g.seen,g.started,g.timer,g.returned,g.psci,g.failed,
++           marks[0],marks[1],marks[2],marks[3],marks[4],marks[5],
++           static_cast<unsigned long long>(before),static_cast<unsigned long long>(after),
++           earlier[0],later[0],earlier[1],later[1],earlier[2],later[2],
++           unsigned(q.attempted),q.queried,q.valid,fw[0],fw[1],fw[2]);
++}
++#endif
++
+ // Snapshot the local control register once, on the CPU that owns it. Bit 31
+ // is a software validity flag. No event-stream or timer writes here.
+ static uint32_t firstControl[8];
+@@ -597,6 +638,10 @@
+                native_buttons_stats[0], native_buttons_stats[1],
+                native_hid_stage, native_touch_edge_stats[0],
+                tb321fu_gpu_stage, tb321fu_gpu_prereq_mask, gpuOpen, gpuClosed, gpuSub, gpuRet);
++#if defined(TB321FU_NOTIFY_SNAPSHOT)
++        if(captureSec==120 && sample && !enableWorkers && elapsed==50)
++            reportSavedCpu(sample,initial,survey);
++#endif
+         tb321fu_ramoops_flush();
+         if (captureSec > 0 && elapsed >= captureSec) {
+             printf("[TB321FU-MEM] id=%u page=%u base=0x%lx bytes=0x%lx max=0x%llx pages=%u free=%u wired=%u smp=%u diag=%u\n",

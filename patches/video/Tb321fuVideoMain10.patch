@@ -1,0 +1,178 @@
+--- a/Tb321fuVideoHd.h
++++ b/Tb321fuVideoHd.h
+@@ -1,6 +1,5 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
+-// Optional 30-picture 720p/1080p runs. This file is included after the
+-// small-stream helpers, in the isolated HD variant only.
++// Isolated Main 10 test of three self-generated 3-frame samples.
+ #pragma once
+ #include "Tb321fuVideoClips.h"
+ #include <string.h>
+@@ -8,7 +7,7 @@
+ struct tb_hd_run {
+     struct tb_video_run common;
+     const struct tb_hd_clip *clip;
+-    uint32_t frame_us[TB_HD_COUNT];
++    uint32_t pixel_format, precision;
+     uint32_t crc_table[8][256];
+     uint32_t running, callback_us;
+ };
+@@ -29,7 +28,7 @@
+     hd->running = UINT32_MAX;
+ }
+ 
+-// Eight bytes per iteration, using unaligned-safe loads. Both supported
++// Eight bytes per iteration, using unaligned-safe loads. All supported
+ // widths are multiples of eight. Host and target are little-endian arm64.
+ static inline uint32_t tb_hd_crc4(const uint32_t t[8][256], uint32_t v) {
+     return t[7][v & 255] ^ t[6][(v >> 8) & 255] ^ t[5][(v >> 16) & 255] ^ t[4][v >> 24];
+@@ -39,21 +38,25 @@
+ // The only data come from the sample buffer created from the pinned stream.
+ static int tb_hd_pixels(struct tb_hd_run *hd, CVImageBufferRef image) {
+     const struct tb_video_api *a = hd->common.a;
+-    uint32_t frame = UINT32_MAX, all = hd->running;
++    uint32_t frame = UINT32_MAX, all = hd->running, low_bits = 0;
++    // x420 has two planes containing 16-bit little-endian words, with 10
++    // significant bits in bits 15..6. Count frames that actually use bits 7..6.
++    const size_t active = 2u * hd->clip->w;
+     for (unsigned p = 0; p < 2; ++p) {
+         const size_t width = hd->clip->w, height = hd->clip->h >> p;
+         const uint8_t *plane = a->CVPixelBufferGetBaseAddressOfPlane(image, p);
+         const size_t stride = a->CVPixelBufferGetBytesPerRowOfPlane(image, p);
+-        if (!plane || stride < width || stride > 16384 ||
++        if (!plane || stride < active || stride > 16384 ||
+             a->CVPixelBufferGetWidthOfPlane(image,p) != (width >> p) ||
+             a->CVPixelBufferGetHeightOfPlane(image,p) != height) return 0;
+         for (size_t row = 0; row < height; ++row) {
+             const uint8_t *src = plane + stride * row;
+             const uint32_t (*t)[256] = hd->crc_table;
+-            for (size_t i = 0; i < width; i += 8) {
++            for (size_t i = 0; i < active; i += 8) {
+                 uint32_t a32, b32;
+                 memcpy(&a32, src+i, 4);
+                 memcpy(&b32, src+i+4, 4);
++                low_bits |= (a32 | b32) & 0x00c000c0u;
+                 const uint32_t high = t[3][b32 & 255] ^ t[2][(b32 >> 8) & 255] ^
+                                       t[1][(b32 >> 16) & 255] ^ t[0][b32 >> 24];
+                 frame = high ^ tb_hd_crc4(t, frame ^ a32);
+@@ -62,7 +65,9 @@
+         }
+     }
+     hd->running = all;
+-    return (~frame == hd->clip->frame_crc[hd->common.frames]) ? 1 : -1;
++    if (~frame != hd->clip->frame_crc[hd->common.frames] || !low_bits) return -1;
++    hd->precision++;
++    return 1;
+ }
+ 
+ static void tb_hd_output(void *ctx, void *frame_ref, OSStatus status,
+@@ -84,11 +89,12 @@
+         tb_video_fail(run, 10, 0);
+         return;
+     }
+-    if (a->CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
++    hd->pixel_format = a->CVPixelBufferGetPixelFormatType(image);
++    if (hd->pixel_format != kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+         a->CVPixelBufferGetWidth(image) != hd->clip->w ||
+         a->CVPixelBufferGetHeight(image) != hd->clip->h ||
+         a->CVPixelBufferGetPlaneCount(image) != 2) {
+-        tb_video_fail(run, 11, (int32_t)a->CVPixelBufferGetPixelFormatType(image));
++        tb_video_fail(run, 11, (int32_t)hd->pixel_format);
+         return;
+     }
+     const uint64_t start = tb_video_clock();
+@@ -112,9 +118,10 @@
+     const struct tb_video_api *a = run->a;
+     const struct tb_hd_clip *clip = hd->clip;
+     const uint64_t start = tb_video_clock();
+-    const unsigned n = clip->codec == 264 ? 2u : 3u;
+-    if (!((clip->w == 1280 && clip->h == 720) || (clip->w == 1920 && clip->h == 1080)) ||
+-        !(clip->codec == 264 || clip->codec == 265) || clip->offset[0] != 0 ||
++    const unsigned n = 3u;
++    if (!((clip->w == 320 && clip->h == 192) ||
++          (clip->w == 1280 && clip->h == 720) || (clip->w == 1920 && clip->h == 1080)) ||
++        clip->codec != 265 || clip->offset[0] != 0 ||
+         clip->offset[n+TB_HD_COUNT] != clip->count) {
+         tb_video_fail(run, 3, 0);
+         return;
+@@ -135,13 +142,11 @@
+     CMVideoFormatDescriptionRef format = NULL;
+     VTDecompressionSessionRef session = NULL;
+     VTDecompressionOutputCallbackRecord out = {tb_hd_output, hd};
+-    const int32_t type = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
++    const int32_t type = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+     CFNumberRef number = NULL;
+-    CFDictionaryRef attr = NULL, spec = NULL;
++    CFDictionaryRef attr = NULL;
+     OSStatus rc;
+-    if (n == 2 && a->CMVideoFormatDescriptionCreateFromH264ParameterSets) {
+-        rc = a->CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, n, params, lengths, 4, &format);
+-    } else if (n == 3 && a->CMVideoFormatDescriptionCreateFromHEVCParameterSets) {
++    if (a->CMVideoFormatDescriptionCreateFromHEVCParameterSets) {
+         rc = a->CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, n, params, lengths, 4, NULL, &format);
+     } else {
+         tb_video_fail(run, 2, 0);
+@@ -157,11 +162,7 @@
+         tb_video_fail(run, 4, 0);
+         goto cleanup;
+     }
+-    if (a->kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder &&
+-        *a->kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder)
+-        spec = tb_video_key(*a->kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder,
+-                            kCFBooleanTrue);
+-    rc = a->VTDecompressionSessionCreate(NULL, format, spec, attr, &out, &session);
++    rc = a->VTDecompressionSessionCreate(NULL, format, NULL, attr, &out, &session);
+     run->init_us = tb_video_us(start);
+     if (rc || !session) {
+         tb_video_fail(run, 5, rc);
+@@ -174,18 +175,7 @@
+             break;
+         }
+         const uint32_t first = clip->offset[n+i], end = clip->offset[n+i+1];
+-        const uint32_t before = run->decode_us;
+         tb_video_submit(run, session, format, clip->data+first, end-first);
+-        hd->frame_us[i] = run->decode_us - before;
+-    }
+-    if (a->VTSessionCopyProperty && a->kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder &&
+-        *a->kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder) {
+-        CFTypeRef value = NULL;
+-        rc = a->VTSessionCopyProperty(session, *a->kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder,
+-                                      NULL, &value);
+-        if (!rc && value && CFGetTypeID(value) == CFBooleanGetTypeID())
+-            run->hw = CFBooleanGetValue((CFBooleanRef)value) ? 2u : 1u;
+-        if (value) CFRelease(value);
+     }
+     if (run->frames != TB_HD_COUNT || ~hd->running != clip->all_crc) tb_video_fail(run, 15, 0);
+ cleanup:
+@@ -193,7 +183,6 @@
+         a->VTDecompressionSessionInvalidate(session);
+         CFRelease(session);
+     }
+-    if (spec) CFRelease(spec);
+     if (attr) CFRelease(attr);
+     if (number) CFRelease(number);
+     if (format) CFRelease(format);
+@@ -209,20 +198,10 @@
+         if (error) tb_video_fail(run, (unsigned)error, 0);
+         else if (tb_video_clock() - started > 20000000000ull) tb_video_fail(run, 16, 0);
+         else tb_hd_decode(&hd, started);
+-        for (unsigned i = 1; i < TB_HD_COUNT; ++i) {
+-            const uint32_t v = hd.frame_us[i];
+-            unsigned j = i;
+-            while (j && hd.frame_us[j-1] > v) {
+-                hd.frame_us[j] = hd.frame_us[j-1];
+-                --j;
+-            }
+-            hd.frame_us[j] = v;
+-        }
+         char line[116];
+-        int len = snprintf(line, sizeof line, "M2A_TVP %u %u %u %d %u %u %u %u %u %u %u %u %u",
+-                           run->codec, hd.clip->w, run->stage, run->status, run->hw, run->frames,
+-                           ~hd.running, run->init_us, run->decode_us, hd.callback_us,
+-                           hd.frame_us[14], hd.frame_us[28], run->maximum_us);
++        int len = snprintf(line, sizeof line, "M2A_TVT %u %u %u %d %u %u %u %u %u %u %u",
++                           run->codec, hd.clip->w, run->stage, run->status, hd.pixel_format, run->frames,
++                           ~hd.running, run->init_us, run->decode_us, hd.callback_us, hd.precision);
+         if (len > 0 && (size_t)len < sizeof line) emit(ctx, line);
+     }
+ }

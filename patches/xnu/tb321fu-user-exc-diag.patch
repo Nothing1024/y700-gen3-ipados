@@ -1,0 +1,156 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -93,6 +93,9 @@
+ #include <string.h>
+ 
+ #include <pexpert/pexpert.h>
++#if __arm64__
++#include <arm/thread.h>
++#endif
+ 
+ #include <os/log.h>
+ #include <os/system_event_log.h>
+@@ -100,7 +103,9 @@
+ #include <libkern/coreanalytics/coreanalytics.h>
+ 
+ #include <sys/code_signing.h> /* for developer mode state */
+-
++#include <vm/vm_protos.h>
++
++TUNABLE(unsigned int, tb321fu_exc_diag, "tb321fu-exc-diag", 0);
+ bool panic_on_exception_triage = false;
+ 
+ /* Not used in coded, only for inspection during debugging */
+@@ -824,6 +829,56 @@
+ 		pac_exception_triage(exception, code);
+ 	}
+ #endif /* __has_feature(ptrauth_calls) */
++#ifdef MACH_BSD
++	if (tb321fu_exc_diag == 1 && get_bsdtask_info(task)) {
++		const char *ename = proc_best_name(get_bsdtask_info(task));
++		int epid = proc_pid(get_bsdtask_info(task));
++		bool ematch = (epid == 1) ||
++		    !strcmp(ename, "backboardd") ||
++		    !strcmp(ename, "mediaserverd") ||
++		    !strcmp(ename, "SpringBoard");
++		static volatile uint32_t tb321fu_exc_logged = 0;
++		if (ematch && __atomic_fetch_add(&tb321fu_exc_logged, 1u, __ATOMIC_RELAXED) < 16u) {
++			printf("tb321fu-exc: %s[%d] type=0x%x code=0x%llx sub=0x%llx\n",
++			    ename, epid, exception,
++			    codeCnt > 0 ? (unsigned long long)code[0] : 0ULL,
++			    codeCnt > 1 ? (unsigned long long)code[1] : 0ULL);
++#if __arm64__
++			arm_saved_state_t *ss = find_user_regs(thread);
++			if (ss != NULL) {
++				uint64_t pc = get_saved_state_pc(ss);
++				uint64_t lr = get_saved_state_lr(ss);
++				uint64_t sp = get_saved_state_sp(ss);
++				uint64_t far = get_saved_state_far(ss);
++				uint32_t esr = get_saved_state_esr(ss);
++				printf("tb321fu-exc: pc=0x%llx lr=0x%llx sp=0x%llx far=0x%llx esr=0x%x x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx\n",
++				    pc, lr, sp, far, esr,
++				    get_saved_state_reg(ss, 0), get_saved_state_reg(ss, 1),
++				    get_saved_state_reg(ss, 2), get_saved_state_reg(ss, 3));
++				uint32_t insn[8] = {};
++				if (pc >= 16 && copyin((user_addr_t)(pc - 16), insn, sizeof(insn)) == 0) {
++					printf("tb321fu-exc: insn@pc-16 %08x %08x %08x %08x | %08x %08x %08x %08x\n",
++					    insn[0], insn[1], insn[2], insn[3],
++					    insn[4], insn[5], insn[6], insn[7]);
++				}
++				uint64_t fp = get_saved_state_fp(ss);
++				for (int i = 0; thread == current_thread() && i < 12 && fp && !(fp & 7); i++) {
++					uint64_t frame[2];
++					if (copyin((user_addr_t)fp, frame, sizeof(frame)) != 0) {
++						break;
++					}
++					printf("tb321fu-exc-bt: #%d fp=0x%llx ret=0x%llx\n",
++					    i, fp, frame[1] & 0x00007fffffffffffULL);
++					if (frame[0] <= fp) {
++						break;
++					}
++					fp = frame[0];
++				}
++			}
++#endif /* __arm64__ */
++		}
++	}
++#endif /* MACH_BSD */
+ 	return exception_triage_thread(exception, code, codeCnt, thread);
+ }
+ 
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1521,6 +1521,21 @@
+ 	 * right here.
+ 	 */
+ 
++	extern unsigned int tb321fu_exc_diag;
++	if (tb321fu_exc_diag == 1) {
++		const char *ename = p->p_comm;
++		static volatile uint32_t tb321fu_exit_logged = 0;
++		if ((!strcmp(ename, "backboardd") || !strcmp(ename, "mediaserverd") || !strcmp(ename, "SpringBoard")) &&
++		    __atomic_fetch_add(&tb321fu_exit_logged, 1u, __ATOMIC_RELAXED) < 24u) {
++			char *edesc = exit_reason ? exit_reason_get_string_desc(exit_reason) : NULL;
++			printf("tb321fu-exit: %s[%d] rv=0x%x(sig=%d,st=%d) jetsam=0x%x ns=%u code=0x%llx desc=%.120s\n",
++			    ename, proc_getpid(p), rv, WTERMSIG(rv), WEXITSTATUS(rv), jetsam_flags,
++			    exit_reason ? exit_reason->osr_namespace : 0u,
++			    exit_reason ? (unsigned long long)exit_reason->osr_code : 0ULL,
++			    edesc ? edesc : "-");
++		}
++	}
++
+ 	ut = get_bsdthread_info(self);
+ 	(void)retval;
+ 
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -159,7 +159,13 @@
+ 
+ #if CONFIG_MACF
+ 	if (__improbable(proc_syscall_filter_mask(proc) != NULL && !bitstr_test(proc_syscall_filter_mask(proc), syscode))) {
++		extern unsigned int tb321fu_exc_diag;
++		static volatile uint32_t tb321fu_sbu = 0;
++		bool sb_watch = tb321fu_exc_diag == 1 && (!strcmp(proc->p_comm, "backboardd") || !strcmp(proc->p_comm, "mediaserverd") || !strcmp(proc->p_comm, "SpringBoard"));
+ 		error = mac_proc_check_syscall_unix(proc, syscode);
++		if (sb_watch && __atomic_fetch_add(&tb321fu_sbu, 1u, __ATOMIC_RELAXED) < 32u) {
++			printf("tb321fu-sb-unix: %s[%d] sc=%d err=%d\n", proc->p_comm, pid, syscode, error);
++		}
+ 		if (error) {
+ 			goto skip_syscall;
+ 		}
+--- a/osfmk/arm64/bsd_arm64.c
++++ b/osfmk/arm64/bsd_arm64.c
+@@ -251,7 +251,15 @@
+ 	if (__improbable(filter_mask != NULL &&
+ 	    !bitstr_test(filter_mask, call_number) &&
+ 	    mac_task_mach_trap_evaluate != NULL)) {
++		extern char *proc_best_name(struct proc *);
++		extern unsigned int tb321fu_exc_diag;
++		static volatile uint32_t tb321fu_sbm = 0;
++		const char *bname = tb321fu_exc_diag == 1 && proc ? proc_best_name(proc) : "";
++		bool sb_watch = tb321fu_exc_diag == 1 && (!strcmp(bname, "backboardd") || !strcmp(bname, "mediaserverd") || !strcmp(bname, "SpringBoard"));
+ 		retval = mac_task_mach_trap_evaluate(proc, call_number);
++		if (sb_watch && __atomic_fetch_add(&tb321fu_sbm, 1u, __ATOMIC_RELAXED) < 32u) {
++			printf("tb321fu-sb-mach: %s[%d] trap=%d kr=0x%x\n", bname, proc_pid(proc), call_number, retval);
++		}
+ 		if (retval != KERN_SUCCESS) {
+ 			if (mach_trap_table[call_number].mach_trap_returns_port) {
+ 				retval = MACH_PORT_NULL;
+--- a/osfmk/kern/ipc_kobject.c
++++ b/osfmk/kern/ipc_kobject.c
+@@ -603,8 +603,15 @@
+ 	    mac_task_kobj_msg_evaluate != NULL &&
+ 	    !native_kobj_map_grant(port, request_msgh_id)) {
+ 		/* Not in filter mask, evaluate policy. */
++		extern unsigned int tb321fu_exc_diag;
++		static volatile uint32_t tb321fu_sbk = 0;
++		const char *kname = tb321fu_exc_diag == 1 && curproc ? proc_best_name(curproc) : "";
++		bool sb_watch = tb321fu_exc_diag == 1 && (!strcmp(kname, "backboardd") || !strcmp(kname, "mediaserverd") || !strcmp(kname, "SpringBoard"));
+ 		kern_return_t kr = mac_task_kobj_msg_evaluate(curproc,
+ 		    request_msgh_id, idx);
++		if (sb_watch && __atomic_fetch_add(&tb321fu_sbk, 1u, __ATOMIC_RELAXED) < 32u) {
++			printf("tb321fu-sb-kobj: %s[%d] msgh=%d idx=%d kr=0x%x\n", kname, proc_pid(curproc), request_msgh_id, idx, kr);
++		}
+ 		if (kr != KERN_SUCCESS) {
+ 			ipc_kobject_set_reply_error_status(reply, kr);
+ 			goto skip_kobjcall;

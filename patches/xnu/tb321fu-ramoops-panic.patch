@@ -1,0 +1,76 @@
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -470,6 +470,10 @@
+ 	arm_saved_state64_t *state = saved_state64(ss);
+ 
+ 	os_atomic_cmpxchg(&original_faulting_state, NULL, state, seq_cst);
++	if (ss_valid) {
++		extern void tb321fu_ramoops_exception(uint64_t, uint64_t, uint64_t, uint32_t);
++		tb321fu_ramoops_exception(state->pc, state->lr, state->far, state->esr);
++	}
+ 
+ 	// rdar://80659177
+ 	// Read SoCD tracepoints up to twice — once the first time we call panic and
+--- a/osfmk/kern/debug.c
++++ b/osfmk/kern/debug.c
+@@ -721,6 +721,15 @@
+ 		tb321fu_ramoops_flush();
+ 		uint32_t do_reset = 0;
+ 		if (PE_parse_boot_argn("ramoops_reset", &do_reset, sizeof(do_reset)) && do_reset != 0) {
++			uint32_t sample = 0, seconds = 0;
++			if (PE_parse_boot_argn("tb321fu-sample", &sample, sizeof(sample)) && sample &&
++			    PE_parse_boot_argn("tb321fu-capture-sec", &seconds, sizeof(seconds)) && seconds) {
++				extern void tb321fu_ramoops_fault(uint32_t, uint32_t);
++				snprintf(rbuf, sizeof(rbuf), "[TB321FU-FAULT] tb321fu-sample=%u duration=%u\n",
++				    sample, seconds);
++				tb321fu_ramoops_puts(rbuf);
++				tb321fu_ramoops_fault(sample, seconds);
++			}
+ 			tb321fu_warm_reset();
+ 		}
+ 	}
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -235,6 +235,42 @@
+ 	}
+ 	tb321fu_brief[0] = 0x4d423354u; /* T3BM */
+ 	tb321fu_brief[1] = 0x32494e49u; /* INI2 */
++}
++
++/* A fault uses the same compact CRC as a timed stop. The marker in
++ * the memory-size word distinguishes it even if the text does not survive.
++ * This path only records an exception and never asks the kernel to panic. */
++static uint32_t tb321fu_panic_values[60];
++static uint32_t tb321fu_fault_claimed;
++void tb321fu_ramoops_exception(uint64_t pc, uint64_t lr, uint64_t far, uint32_t esr);
++void tb321fu_ramoops_fault(uint32_t sample, uint32_t seconds);
++void
++tb321fu_ramoops_exception(uint64_t pc, uint64_t lr, uint64_t far, uint32_t esr)
++{
++	uint32_t expected = 0;
++	if (!__atomic_compare_exchange_n(&tb321fu_fault_claimed, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
++		return;
++	}
++	tb321fu_panic_values[3] = (uint32_t)pc;
++	tb321fu_panic_values[4] = (uint32_t)(pc >> 32);
++	tb321fu_panic_values[5] = (uint32_t)lr;
++	tb321fu_panic_values[6] = (uint32_t)(lr >> 32);
++	tb321fu_panic_values[7] = (uint32_t)far;
++	tb321fu_panic_values[8] = (uint32_t)(far >> 32);
++	tb321fu_panic_values[9] = esr;
++	__atomic_store_n(&tb321fu_fault_claimed, 2u, __ATOMIC_RELEASE);
++}
++void
++tb321fu_ramoops_fault(uint32_t sample, uint32_t seconds)
++{
++	if (!sample || !seconds) {
++		return;
++	}
++	tb321fu_panic_values[0] = sample;
++	tb321fu_panic_values[1] = seconds;
++	tb321fu_panic_values[2] = 0x544c5546u; /* FULT, cannot be a MiB value */
++	tb321fu_panic_values[10] = __atomic_load_n(&tb321fu_fault_claimed, __ATOMIC_ACQUIRE) == 2;
++	tb321fu_ramoops_brief(tb321fu_panic_values);
+ }
+ 
+ static uint32_t

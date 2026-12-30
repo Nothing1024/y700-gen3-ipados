@@ -1,0 +1,40 @@
+From: TB321FU board support
+Subject: [PATCH] Defer A750 VSC allocation for batches without draws or depth
+
+Base: 60018118a0ca668852f2dfb896ca17b0f2a80468
+
+The A750 VSC buffer uses two 41 MiB slots. A color-only clear with no draws
+cannot enter hardware binning. Keep the depth case for multi-tile LRZ, and
+preserve the existing generation, pin and fence checks for every cached BO.
+Both in-place preparation and the unlocked path retain the plan's draw ops.
+
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -857,4 +857,10 @@ impl CommandPlan {
++    /// Includes direct and indirect draws, even after in-place pass fusion.
+     #[inline]
++    pub fn has_draw_op(&self) -> bool {
++        self.ops.iter().any(is_draw_op)
++    }
++
++    #[inline]
+     pub fn has_depth_pass(&self) -> bool {
+         self.arenas
+             .pass_descs
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -11080,7 +11080,11 @@
+                             vsc_bytes = sz;
+                             false
+                         }
+-                        _ => has_rp,
++                        // A color-only batch without draws cannot use HW binning.
++                        // Multi-tile LRZ also tests VSC availability, so keep depth passes.
++                        // Scan the plan only on a cold or stale A750 allocation.
++                        _ => has_rp && (!is_a750 || taken_plan.has_draw_op()
++                            || taken_plan.has_depth_pass()),
+                     };
+                     if need_vsc_alloc {
+                         if let Some((_, old_tok, _, _)) = g.vsc_bo.take() {

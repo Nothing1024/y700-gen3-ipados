@@ -1,0 +1,77 @@
+--- a/Tb321fuVideoHd.h
++++ b/Tb321fuVideoHd.h
+@@ -7,6 +7,7 @@
+ 
+ struct tb_hd_run {
+     struct tb_video_run common;
++    struct tb_video_cpu_bench *bench;
+     const struct tb_hd_clip *clip;
+     uint32_t frame_us[TB_HD_COUNT];
+     uint32_t crc_table[8][256];
+@@ -62,8 +63,10 @@
+         }
+     }
+     hd->running = all;
+-    return (~frame == hd->clip->frame_crc[hd->common.frames]) ? 1 : -1;
+-}
++    return (~frame == hd->clip->frame_crc[hd->common.frames-1]) ? 1 : -1;
++}
++
++#include "Tb321fuVideoCpu.h"
+ 
+ static void tb_hd_output(void *ctx, void *frame_ref, OSStatus status,
+                          VTDecodeInfoFlags flags, CVImageBufferRef image,
+@@ -91,20 +94,7 @@
+         tb_video_fail(run, 11, (int32_t)a->CVPixelBufferGetPixelFormatType(image));
+         return;
+     }
+-    const uint64_t start = tb_video_clock();
+-    CVReturn rc = a->CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+-    if (rc) {
+-        tb_video_fail(run, 12, rc);
+-        return;
+-    }
+-    const int ok = tb_hd_pixels(hd, image);
+-    rc = a->CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly);
+-    const uint32_t us = tb_video_us(start);
+-    if (UINT32_MAX - hd->callback_us < us) tb_video_fail(run, 14, 0);
+-    else hd->callback_us += us;
+-    if (rc || !ok) tb_video_fail(run, 13, rc);
+-    else if (ok < 0) tb_video_fail(run, 15, 0);
+-    else run->frames++;
++    tb_vcpu_retain(hd, image);
+ }
+ 
+ static void tb_hd_decode(struct tb_hd_run *hd, uint64_t started) {
+@@ -177,6 +167,7 @@
+         const uint32_t before = run->decode_us;
+         tb_video_submit(run, session, format, clip->data+first, end-first);
+         hd->frame_us[i] = run->decode_us - before;
++        tb_vcpu_consume(hd);
+     }
+     if (a->VTSessionCopyProperty && a->kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder &&
+         *a->kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder) {
+@@ -204,6 +195,8 @@
+     const uint64_t started = tb_video_clock();
+     for (unsigned k = 0; k < TB_HD_CLIPS; ++k) {
+         struct tb_hd_run hd = {.clip = &tb_hd[k], .common = {.a=api, .codec=tb_hd[k].codec}};
++        struct tb_video_cpu_bench bench = {0};
++        hd.bench = &bench;
+         struct tb_video_run *run = &hd.common;
+         tb_hd_init(&hd);
+         if (error) tb_video_fail(run, (unsigned)error, 0);
+@@ -219,10 +212,11 @@
+             hd.frame_us[j] = v;
+         }
+         char line[116];
+-        int len = snprintf(line, sizeof line, "M2A_TVP %u %u %u %d %u %u %u %u %u %u %u %u %u",
++        int len = snprintf(line, sizeof line, "M2A_TVX %u %u %u %d %u %u %u %u %u %u %u %u %u",
+                            run->codec, hd.clip->w, run->stage, run->status, run->hw, run->frames,
+                            ~hd.running, run->init_us, run->decode_us, hd.callback_us,
+                            hd.frame_us[14], hd.frame_us[28], run->maximum_us);
+         if (len > 0 && (size_t)len < sizeof line) emit(ctx, line);
+-    }
+-}
++        tb_vcpu_report(&hd, emit, ctx);
++    }
++}

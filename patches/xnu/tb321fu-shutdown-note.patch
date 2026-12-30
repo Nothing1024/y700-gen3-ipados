@@ -1,0 +1,56 @@
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -17,6 +17,7 @@
+ #include <machine/machine_routines.h>
+ #include <arm/caches_internal.h>
+ #include <kern/debug.h>
++extern int snprintf(char *, size_t, const char *, ...) __printflike(3, 4);
+ #include <libkern/section_keywords.h>
+ #include <os/overflow.h>
+ 
+@@ -204,6 +205,22 @@
+ 	tb321fu_stamp_zone(tb321fu_ramoops_con_hdr, tb321fu_ramoops_con_buf, total);
+ 	tb321fu_stamp_zone(tb321fu_ramoops_pmsg_hdr, tb321fu_ramoops_pmsg_buf, total);
+ 	__atomic_store_n(&tb321fu_ramoops_flushing, 0U, __ATOMIC_RELEASE);
++}
++
++/* Timed samples only. Identify ordinary shutdown paths separately
++ * from a scheduled direct reset and the independent panic record. */
++void tb321fu_shutdown_note(unsigned source, unsigned options);
++void
++tb321fu_shutdown_note(unsigned source, unsigned options)
++{
++    uint32_t sample = 0;
++    if (!PE_parse_boot_argn("tb321fu-sample", &sample, sizeof(sample)) || !sample) {
++        return;
++    }
++    char line[96];
++    snprintf(line, sizeof(line), "\n[TB321FU-SHUTDOWN] id=%u path=%u flags=%x\n", sample, source, options);
++    tb321fu_ramoops_puts(line);
++    tb321fu_ramoops_flush();
+ }
+ 
+ static uint64_t
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -189,6 +189,9 @@
+ 		}
+ 		return EBUSY;
+ 	}
++
++	extern void tb321fu_shutdown_note(unsigned, unsigned);
++	tb321fu_shutdown_note(1, (unsigned)howto);
+ 
+ 	lck_mtx_lock(&vm_swap_data_lock);
+ 
+--- a/osfmk/kern/machine.c
++++ b/osfmk/kern/machine.c
+@@ -245,6 +245,8 @@
+ 	}
+ #endif
+ 
++	extern void tb321fu_shutdown_note(unsigned, unsigned);
++	tb321fu_shutdown_note(2, (unsigned)options);
+ 	if (options & HOST_REBOOT_UPSDELAY) {
+ 		// UPS power cutoff path
+ 		PEHaltRestart( kPEUPSDelayHaltCPU );

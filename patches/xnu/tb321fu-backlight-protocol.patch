@@ -1,0 +1,16 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -2538,6 +2538,13 @@
+ 	}
+ 
+ 	*conforms = (NULL != object->metaCast( className ));
++	/* CoreBrightness on 21H461 asks for the built-in backlight protocol.
++	 * The panel exposes the level and fade properties of that protocol.
++	 * Keep its real IOKit class for all kernel casts and driver matching. */
++	if (!*conforms && !strcmp(className, "AppleARMBacklight") &&
++	    object->metaCast("Tb321fuBacklight")) {
++		*conforms = true;
++	}
+ 
+ 	return kIOReturnSuccess;
+ }

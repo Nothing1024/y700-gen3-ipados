@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+# TB321FU host-only inventory. Identifiers are symbolic. No phandle, power
+# request, operation order, firmware load instruction or address mapping.
+version = 1
+board = "tb321fu"
+
+# The keys below are local to this file. Each value names a stock FDT symbol,
+# identity attribute and first identity string. The memory node has no string
+# identity, so its symbol, no-map marker and range must all agree.
+[nodes]
+video = ["msm_vidc", "compatible", "qcom,sm8650-vidc-v2"]
+gcc = ["gcc", "compatible", "qcom,pineapple-gcc"]
+videocc = ["videocc", "compatible", "qcom,pineapple-videocc-v2"]
+vcodec = ["video_cc_mvs0_gdsc", "regulator-name", "video_cc_mvs0_gdsc"]
+control = ["video_cc_mvs0c_gdsc", "regulator-name", "video_cc_mvs0c_gdsc"]
+apps = ["apps_smmu", "compatible", "qcom,qsmmu-v500"]
+intc = ["intc", "compatible", "arm,gic-v3"]
+video_mem = ["video_mem", "no-map", ""]
+rpmh = ["rpmhcc", "compatible", "qcom,pineapple-rpmh-clk"]
+sleep = ["sleep_clk", "clock-output-names", "sleep_clk"]
+mmcx = ["VDD_MM_LEVEL", "regulator-name", "pm_v8_s1_level"]
+mxc = ["VDD_MXC_LEVEL", "regulator-name", "pm_v6d_s3_level"]
+mxc_voter = ["VDD_MM_MXC_VOTER_LEVEL", "regulator-name", "pm_v6d_s3_mmcx_voter_level"]
+cx_mmcx = ["VDD_CX_MMCX_SUPPLY_LEVEL", "regulator-name", "pm_v8_s8_mmcx_sup_level"]
+gem_noc = ["gem_noc", "compatible", "qcom,pineapple-gem_noc"]
+config_noc = ["config_noc", "compatible", "qcom,pineapple-cnoc_cfg"]
+mc_virt = ["mc_virt", "compatible", "qcom,pineapple-mc_virt"]
+mmss_noc = ["mmss_noc", "compatible", "qcom,pineapple-mmss_noc"]
+
+# Descriptive integer intervals from the saved stock FDT. The two GDSC
+# registers lie inside the VideoCC interval. They are not independent maps.
+[windows]
+video = [[0x0aa00000, 0xf0000]]
+gcc = [[0x00100000, 0x1f4200]]
+videocc = [[0x0aaf0000, 0x10000]]
+vcodec = [[0x0aaf80a4, 4]]
+control = [[0x0aaf804c, 4]]
+apps = [[0x15000000, 0x100000], [0x151fe000, 0x40]]
+intc = [[0x17100000, 0x10000], [0x17180000, 0x200000]]
+video_mem = [[0x9bb00000, 0x800000]]
+
+[clocks]
+video = [
+  ["gcc_video_axi0_clk", "gcc", 0xbc],
+  ["video_cc_mvs0c_clk", "videocc", 6],
+  ["video_cc_mvs0_clk", "videocc", 2],
+  ["video_cc_mvs0_clk_src", "videocc", 3],
+]
+videocc = [
+  ["bi_tcxo", "rpmh", 0],
+  ["bi_tcxo_ao", "rpmh", 1],
+  ["sleep_clk", "sleep"],
+  ["iface", "gcc", 0xbb],
+]
+vcodec = [["", "gcc", 0xbb]]
+control = [["", "gcc", 0xbb]]
+
+[resets]
+video = [
+  ["video_axi_reset", "gcc", 0x21],
+  ["video_xo_reset", "videocc", 7],
+  ["video_mvs0c_reset", "videocc", 2],
+  ["video_mvs0_reset", "videocc", 8],
+]
+
+[supplies]
+video = [["vcodec-supply", "vcodec"], ["iris-ctl-supply", "control"]]
+videocc = [["vdd_mm-supply", "mmcx"], ["vdd_mxc-supply", "mxc"]]
+vcodec = [["parent-supply", "control"]]
+control = [["parent-supply", "mxc_voter"]]
+mxc_voter = [["pm_v6d_s3_mmcx_voter_level-parent-supply", "mmcx"]]
+mmcx = [["pm_v8_s1_level-parent-supply", "cx_mmcx"]]
+
+[regulator_groups]
+mmcx = "mmcx.lvl"
+mxc = "mxc.lvl"
+mxc_voter = "mxc.lvl"
+cx_mmcx = "cx.lvl"
+
+[contexts]
+non_secure_pixel_cb = ["qcom,vidc,cb-ns-pxl", "apps", 0x1947, 0]
+non_secure_cb = ["qcom,vidc,cb-ns", "apps", 0x1940, 0]
+
+[interconnects]
+venus-cnoc = ["gem_noc", 3, "config_noc", 0x22b]
+venus-ddr = ["mc_virt", 4, "mc_virt", 0x200]
+venus-llcc = ["mmss_noc", 0x1f, "gem_noc", 0x231]
+
+[other]
+interrupts = ["intc", 0, 0xae, 4]
+memory_region = "video_mem"
+sleep_hz = 32000

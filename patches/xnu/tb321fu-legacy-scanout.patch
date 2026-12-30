@@ -1,0 +1,283 @@
+--- a/NativeLegacyDisplay.cpp
++++ b/NativeLegacyDisplay.cpp
+@@ -61,8 +61,7 @@
+ // The compositor's swapped surfaces, for a display that fetches them itself: [0] distinct surfaces seen, [1] swaps checked; for the first four, at
+ // [2 + 3 * k]: allocation bytes, physical segments, largest segment (KiB). The pages are wired for the count and released.
+ extern "C" {volatile uint32_t native_legacy_surfaces[14];}
+-// Direct scanout (dpu-scanout=2): the display's two pipes fetch the compositor's surface through the display bank's window
+-// (NativeUfs native_ufs_dpu_map). [0] flips, [1] surfaces mapped, [2] map failures, [3] latches that took over 50 ms, [4] longest latch (us),
++// TB321FU: only the verified display bank and the board-owned windows. [0] flips, [1] surfaces mapped, [2] map failures, [3] latches that took over 50 ms, [4] longest latch (us),
+ // [5] latch total (us, for the mean), [6] surfaces let go, [7] swaps that fell back to the copy, [8] flips back to the boot memory,
+ // [9] swaps held back until the GPU had written the frame (the compositor submits the swap when the command buffer is scheduled), [10] total
+ // and [11] longest wait (us), [12] waits that reached 250 ms, [13] waits of 8 ms or more (longer than a refresh at 120 Hz: the frame missed a flip).
+@@ -331,8 +330,15 @@
+ // cannot fetch: every such frame costs one more full-screen pass.
+ extern "C" {volatile uint32_t native_legacy_formats[10];}
+ static inline void countFormat(unsigned index) {native_legacy_formats[index]=native_legacy_formats[index]+1;}
+-extern "C" uint32_t native_ufs_dpu_map(unsigned slot,const uint64_t *pages,unsigned count) __attribute__((weak_import));
+-extern "C" volatile uint32_t native_ufs_dpu_state __attribute__((weak_import));
++#include "Tb321fuScanout.h"
++#include "Tb321fuScanAudit.h"
++extern "C" { tb_scan::Audit tb321fu_direct_audit; }
++extern "C" bool tb321fu_scan_ready(void);
++extern "C" uint32_t tb321fu_scan_active(void);
++extern "C" uint32_t tb321fu_scan_map(unsigned,const uint64_t *,unsigned);
++extern "C" bool tb321fu_scan_release(unsigned);
++extern "C" void tb321fu_scan_flip(uint32_t,uint32_t);
++extern "C" uint32_t tb321fu_scan_pending(bool);
+ static void noteSurface(OSObject *surface,IOMemoryDescriptor *memory)
+ {
+     static OSObject *seen[4];
+@@ -370,6 +376,7 @@
+ // The unchanged original setDisplayRefreshProperties: publishes IOMFBDisplayRefresh from slot 301 (getRefreshAttributes below).
+ extern "C" bool native_legacy_set_refresh_properties(void *display);
+ extern "C" void native_legacy_vsync_observed(unsigned event,unsigned hz);
++extern "C" void tb321fu_vsync_range(const uint64_t *,bool,bool);
+ extern "C" uint64_t mach_continuous_time(void);
+ extern "C" void flush_dcache64(addr64_t addr,unsigned count,int phys);
+ // 32-bit BGRA, plain ('BGRA') or in Apple's lossless-compressed spelling ('&BGA', one plane): the GPU that renders the surface here writes plain rows
+@@ -442,6 +449,8 @@
+ static NativeLegacyDisplay *gDirectDisplay=nullptr;
+ static IOLock *gSnapshotLock=nullptr;
+ extern "C" void native_legacy_direct_snapshot(void);
++extern "C" bool tb321fu_legacy_stop_scan(void);
++extern "C" void tb321fu_scan_end(void);
+ class NativeLegacyDisplay : public IOMobileFramebufferLegacy {
+     OSDeclareDefaultStructors(NativeLegacyDisplay)
+     IOMemoryMap *bootMapping=nullptr;
+@@ -550,8 +559,7 @@
+     struct DirectSlot {OSObject *surface;IOMemoryDescriptor *memory;uint32_t iova;uint64_t used,physical,midPhysical,lastPhysical;};
+     static constexpr unsigned kDirectSlots=4;
+     DirectSlot directSlots[kDirectSlots]={};
+-    IOMemoryMap *mdpMap=nullptr;
+-    volatile uint32_t *mdp=nullptr;
++    bool scanAttempted=false;
+     uint64_t *directPages=nullptr;
+     IOTimerEventSource *latchTimer=nullptr;
+     const OriginalLegacySwapRequest *latchRequest=nullptr;
+@@ -628,7 +636,7 @@
+     }
+     const char *scanReach(int entry) const {
+         if(entry<0 || entry>=int(kDirectSlots))return nullptr;
+-        if(!directBoot && mdp && directSlots[entry].iova && mdp[(kVig[0]+0x14)/4]==directSlots[entry].iova)
++        if(!directBoot && directSlots[entry].iova && tb321fu_scan_active()==directSlots[entry].iova)
+             return "VIG0 active IOVA scans the page";
+         if(entry==shownSlot)return "shownSlot scans the page";
+         if(entry==pendingSlot)return "pendingSlot armed for latch";
+@@ -645,7 +653,17 @@
+     void scanReturnRetired(const OriginalLegacySwapRequest *request) {
+         const uint64_t seq=seqOf(request);
+         if(!seq)return;
++        const void *before=scanReturn.lastShown();
+         const void *back=scanReturn.retired(seq);
++        const void *after=scanReturn.lastShown();
++        auto &audit=tb321fu_direct_audit;
++        if(audit.active && (directOn || audit.lastAddress)) {
++            const int slot=scanSlotOf(after);
++            const uint32_t address=slot<0?0:directSlots[slot].iova;
++            const bool confirmed=after==&scanBlank ? (directBoot && shownSlot<0) :
++                (slot>=0 && !directBoot && shownSlot==slot && address && tb321fu_scan_active()==address);
++            audit.event(before,after,back,&scanBlank,address,confirmed);
++        }
+         untake(request);
+         if(!back || back==&scanBlank)return;
+         __atomic_fetch_add(&native_legacy_scan_return[1],1u,__ATOMIC_RELAXED);
+@@ -690,7 +708,8 @@
+     IOTimerEventSource *fenceTimer=nullptr;
+     IOInterruptEventSource *fenceWakeSource=nullptr;
+     bool directOn=false,directBoot=true;
+-    static constexpr uint32_t kVig[2]={0x4000,0x6000},kCtlFlush=0x15018,kBootIova=0xb8000000U,kBootStride=0x2fa0;
++    static constexpr uint32_t kBootIova=tb_scan::boot,kBootStride=tb_scan::pitch;
++    static_assert(kDirectSlots==tb_scan::slots,"TB321FU display window count");
+     static void fenceWakeCallback(void *ctx) {
+         auto *d=static_cast<NativeLegacyDisplay *>(ctx);
+         if(d && d->fenceWakeSource)d->fenceWakeSource->interruptOccurred(nullptr,nullptr,0);
+@@ -719,25 +738,20 @@
+ #endif
+     }
+     void startDirect() {
+-        unsigned mode=0;PE_parse_boot_argn("dpu-scanout",&mode,sizeof(mode));
+-        if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary)return;
+-        IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
+-        mdpMap=memory?memory->map(kIOMapAnywhere|kIOMapInhibitCache):nullptr;
+-        if(memory)memory->release();
++        if(!primary || scanAttempted || !tb321fu_scan_ready())return;
++        scanAttempted=true;
+         directPages=static_cast<uint64_t *>(IOMallocData(8192*sizeof(uint64_t)));
+         IOWorkLoop *loop=getWorkLoop();
+         latchTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::latchFired):nullptr;
+         fenceTimer=loop?IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired):nullptr;
+-        if(!mdpMap || !directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {
+-            OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
++        if(!directPages || !latchTimer || !fenceTimer || loop->addEventSource(fenceTimer)!=kIOReturnSuccess || loop->addEventSource(latchTimer)!=kIOReturnSuccess) {
++            OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+             if(directPages){IOFreeData(directPages,8192*sizeof(uint64_t));directPages=nullptr;}
+             return;
+         }
+-        mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+         unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
+         gopSurfaceFence=(sfMode!=0);
+-        unsigned pipeMode=1;PE_parse_boot_argn("gop-direct-pipeline",&pipeMode,sizeof(pipeMode));
+-        gopDirectPipeline=(pipeMode!=0);
++        gopDirectPipeline=false; // Wait for each latch before staging another surface.
+         unsigned irqMode=1;PE_parse_boot_argn("gop-fence-irq",&irqMode,sizeof(irqMode));
+         gopFenceIrq=(irqMode!=0);
+         if(gopFenceIrq && &native_adreno_register_display_wake) {
+@@ -752,6 +766,7 @@
+             }
+         }
+         scanReturn.reset();
++        tb321fu_direct_audit.begin();
+         snapshotPin={};
+         if(!__atomic_load_n(&gSnapshotLock,__ATOMIC_ACQUIRE)) {
+             IOLock *fresh=IOLockAlloc();
+@@ -771,6 +786,7 @@
+     // The diagnostic screenshot reads the boot memory, which the display no longer scans: draw the surface on screen into it (rows of the
+     // visible width) so the picture shows what the panel shows.
+     friend void native_legacy_direct_snapshot(void);
++    friend bool tb321fu_legacy_stop_scan(void);
+     void snapshotLocked() {
+         IOWorkLoop *loop=getWorkLoop();
+         if(!loop)return;
+@@ -806,11 +822,18 @@
+         uint8_t *out=reinterpret_cast<uint8_t *>(args.bootMap->getVirtualAddress());
+         const uint64_t outLen=args.bootMap->getLength();
+         const uint64_t rowBytes=uint64_t(args.width)*4;
+-        for(uint32_t y=0;y<args.height && uint64_t(y+1)*args.dstRowBytes<=outLen;++y)
++        uint32_t y=0;
++        for(;y<args.height && uint64_t(y+1)*args.dstRowBytes<=outLen;++y)
+             if(args.source->readBytes(uint64_t(y)*args.srcStride,out+uint64_t(y)*args.dstRowBytes,rowBytes)!=rowBytes)break;
++        __asm__ volatile("dsb sy" ::: "memory");
++        tb321fu_direct_audit.snapshotRows=y;
++        if(y!=args.height)++tb321fu_direct_audit.snapshotFaults;
+         auto endAction=[](OSObject *owner,void *,void *,void *,void *)->IOReturn {
+             auto *d=static_cast<NativeLegacyDisplay *>(owner);
++            const bool pinned=d->snapshotPin.active();
+             const auto rel=d->snapshotPin.end();
++            if(pinned && !d->snapshotPin.active())++tb321fu_direct_audit.released;
++            else ++tb321fu_direct_audit.snapshotFaults;
+             if(rel.retireRequest) {
+                 const auto *req=static_cast<const OriginalLegacySwapRequest *>(rel.retireRequest);
+                 if(d->retireSwap(req,true,rel.retireTime)) {
+@@ -833,10 +856,7 @@
+     }
+     void flip(uint32_t iova,uint32_t stride) {
+         shownStride=stride;
+-        for(uint32_t vig:kVig){mdp[(vig+0x14)/4]=iova;mdp[(vig+0x24)/4]=stride&0xffff;}
+-        __asm__ volatile("dsb sy" ::: "memory");
+-        mdp[kCtlFlush/4]=0x3;
+-        __asm__ volatile("dsb sy" ::: "memory");
++        tb321fu_scan_flip(iova,stride);
+     }
+     // The slot that holds this surface, mapping it into a free one (never the one on screen or the one waiting to latch) the first time.
+     int directSlot(OSObject *surface,IOMemoryDescriptor *memory) {
+@@ -850,6 +870,7 @@
+         if(pick<0)return -1;
+         DirectSlot &slot=directSlots[pick];
+         if(slot.surface) {
++            if(!tb321fu_scan_release(unsigned(pick)))return -1;
+             slot.memory->complete();OSSafeReleaseNULL(slot.memory);OSSafeReleaseNULL(slot.surface);
+             native_legacy_direct[6]=native_legacy_direct[6]+1;
+         }
+@@ -858,11 +879,12 @@
+         for(IOByteCount offset=0;offset<memory->getLength() && ok;) {
+             IOByteCount length=0;
+             const addr64_t pa=memory->getPhysicalSegment(offset,&length,kIOMemoryMapperNone);
+-            if(!pa || (pa&0xfff) || !length){ok=false;break;}
++            if(!pa || (pa&0xfff) || !length || (length&4095) || length>memory->getLength()-offset ||
++               count+length/4096>tb_scan::slotPages){ok=false;break;}
+             for(IOByteCount at=0;at<length && offset+at<memory->getLength();at+=4096)directPages[count++]=pa+at;
+             offset+=length;
+         }
+-        const uint32_t iova=ok?native_ufs_dpu_map(unsigned(pick),directPages,count):0;
++        const uint32_t iova=ok?tb321fu_scan_map(unsigned(pick),directPages,count):0;
+         if(!iova){memory->complete();native_legacy_direct[2]=native_legacy_direct[2]+1;return -1;}
+         surface->retain();memory->retain();
+         const uint64_t firstPa=count?directPages[0]:0;
+@@ -1095,7 +1117,9 @@
+         if(!memory || !memory->metaCast("IOMemoryDescriptor") ||
+            !native_legacy_surface_bounds(width,height,sourceStride,allocation,memory->getLength()) ||
+            native_legacy_surface_width(surface)<width || native_legacy_surface_height(surface)<height ||
+-           !nativeBgra(format,planes))return;
++           !nativeBgra(format,planes) || !tb321fu_scan_ready() ||
++           !tb_scan::validFrame(width,height,sourceStride,memory->getLength()) ||
++           sourceStride!=tb_scan::pitch || allocation<sourceStride*height)return;
+         const int slot=directSlot(surface,memory);
+         if(slot<0 || slot==shownSlot || slot==pendingSlot)return;
+         noteSurface(surface,memory);
+@@ -1144,7 +1168,7 @@
+         if(!latchRequest)return;
+         const uint64_t latchNow=mach_absolute_time();
+         uint64_t ns=0;absolutetime_to_nanoseconds(latchNow-latchStart,&ns);
+-        const uint32_t flush=mdp[kCtlFlush/4];
++        const uint32_t flush=tb321fu_scan_pending(ns>=50000000ull);
+         gpuTraceEvent(GpuTraceDisplayLatch,0,traceId(latchRequest),flush,ns,shownSlot,pendingSlot);
+         const bool pending=(flush&0x3)!=0, late=ns>=50000000ull;
+         if(pending && !late){armLatchTimer(false);return;}
+@@ -1294,7 +1318,9 @@
+     // Selector 72's registration of a vsync client ends in kickSwapQueue (slot 290), which arms the tick; the tick stops by itself once
+     // the last client is removed.
+     void armVsync() {
+-        if(!vsyncTimer || vsyncArmed || !vsyncWanted())return;
++        if(!vsyncTimer){native_legacy_vsync_observed(6,0);return;}
++        if(vsyncArmed){native_legacy_vsync_observed(7,vsyncHz);return;}
++        if(!vsyncWanted()){native_legacy_vsync_observed(8,vsyncHz);return;}
+         vsyncArmed=true;vsyncNext=mach_absolute_time()+vsyncInterval;
+         vsyncTimer->wakeAtTime(vsyncNext);native_legacy_vsync_observed(0,vsyncHz);
+     }
+@@ -1507,6 +1533,7 @@
+         uint64_t machTime=0;nanoseconds_to_absolutetime(interval*1000000000ull>>32,&machTime);
+         words[0]=interval;words[1]=machTime;
+         if(fixed || locked==1){words[2]=interval;words[3]=machTime;}
++        tb321fu_vsync_range(words,fixed,locked==1);
+         native_legacy_vsync_observed(5,hz);
+         return true;
+     }
+@@ -1517,6 +1544,7 @@
+     void kickSwapQueue() override {
+         armVsync();
+         if(kicking){rekick=true;return;}
++        if(!scanAttempted && tb321fu_scan_ready())startDirect();
+         kicking=true;
+         do {
+             rekick=false;
+@@ -1622,7 +1650,9 @@
+             }
+             obsSet(6,format);obsSet(7,planes);
+         }
+-        if(directOn && !half && !gpuBypass && !latchRequest) {
++        if(directOn && !half && !gpuBypass && !latchRequest && tb321fu_scan_ready() &&
++           tb_scan::validFrame(width,height,sourceStride,memory->getLength()) &&
++           sourceStride==tb_scan::pitch && allocation>=sourceStride*height) {
+             const int slot=directSlot(surface,memory);
+             if(!gpuWrote(request,slot>=0?&directSlots[slot]:nullptr,&pendingE1)) {transferred=true;return;}
+             if(slot>=0) {
+@@ -2304,6 +2334,28 @@
+ #undef LEAF
+ };
+ OSDefineMetaClassAndStructors(NativeLegacyDisplay,IOMobileFramebufferLegacy)
++extern "C" bool tb321fu_legacy_stop_scan(void) {
++    IOLock *lock=__atomic_load_n(&gSnapshotLock,__ATOMIC_ACQUIRE);
++    if(!lock){tb321fu_scan_end();return true;}
++    IOLockLock(lock);
++    bool stopped=false;
++    if(NativeLegacyDisplay *d=__atomic_load_n(&gDirectDisplay,__ATOMIC_ACQUIRE)) {
++        if(auto *loop=d->getWorkLoop()) {
++            auto action=[](OSObject *owner,void *,void *,void *,void *) -> IOReturn {
++                auto *obj=static_cast<NativeLegacyDisplay *>(owner);
++                if(obj->latchRequest || obj->stagedRequest || obj->transferred ||
++                   obj->snapshotPin.active() || obj->snapshotPin.hasDeferredRetire())return kIOReturnBusy;
++                obj->directToBoot();
++                obj->directOn=false;
++                tb321fu_scan_end();
++                return kIOReturnSuccess;
++            };
++            stopped=loop->runAction(action,d)==kIOReturnSuccess;
++        }
++    } else {tb321fu_scan_end();stopped=true;}
++    IOLockUnlock(lock);
++    return stopped;
++}
+ extern "C" void native_legacy_direct_snapshot(void) {
+     IOLock *lock=__atomic_load_n(&gSnapshotLock,__ATOMIC_ACQUIRE);
+     if(!lock)return;

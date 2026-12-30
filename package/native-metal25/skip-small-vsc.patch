@@ -1,0 +1,57 @@
+From: TB321FU board support
+Subject: [PATCH] Defer A750 VSC for small direct color batches
+
+Base: 60018118a0ca668852f2dfb896ca17b0f2a80468
+
+Apply independently of skip-empty-vsc.patch. At this revision emitter.cpp
+needs at least four draw records in the merged pass for hardware binning.
+Earlier BO-dependent GMEM decisions also cover indirect draws and depth.
+Keep those, all stencil attachments, explicit VSC enablement and concurrent
+binning. Only filter a cold or stale allocation. Preserve cached BO reuse,
+pinning, fence retirement and all A740 behavior.
+
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -857,4 +857,20 @@ impl CommandPlan {
++    /// Conservative bound for the A750 emitter. Count the entire plan because
++    /// passes can fuse. Each direct op emits one draw record, even if instanced.
++    pub fn may_need_a750_vsc(&self) -> bool {
++        let mut draws = 0;
++        for op in self.ops.iter().filter(|op| is_draw_op(op)) {
++            draws += 1;
++            if draws >= 4 || !matches!(op,
++                PlannedOp::DrawPrimitives { .. } | PlannedOp::DrawIndexedPrimitives { .. })
++            {
++                return true;
++            }
++        }
++        // Includes stencil-only attachments, unlike depth_pass_count.
++        self.has_depth_pass()
++    }
++
+     #[inline]
+     pub fn has_depth_pass(&self) -> bool {
+         self.arenas
+             .pass_descs
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -11080,7 +11080,16 @@
+                             vsc_bytes = sz;
+                             false
+                         }
+-                        _ => has_rp,
++                        _ => {
++                            // Match ib_writer.cpp's opt-in concurrent binning preamble.
++                            static CONCURRENT_BIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++                            has_rp && (!is_a750 || vsc_override == 0 ||
++                                *CONCURRENT_BIN.get_or_init(|| {
++                                    std::env::var_os("NM_A750_CONCURRENT_BIN").is_some_and(|v| {
++                                        !v.is_empty() && !v.as_encoded_bytes().starts_with(b"0")
++                                    })
++                                }) || taken_plan.may_need_a750_vsc())
++                        }
+                     };
+                     if need_vsc_alloc {
+                         if let Some((_, old_tok, _, _)) = g.vsc_bo.take() {
